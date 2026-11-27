@@ -11,6 +11,9 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=-s -o /cheap .
 
 FROM gcr.io/distroless/static-debian12:nonroot
+LABEL org.opencontainers.image.source=https://github.com/IanEff/cheap \
+      org.opencontainers.image.description="cHeap: launch a container on Heap" \
+      org.opencontainers.image.licenses=MIT
 COPY --from=build /cheap /cheap
 USER 65532:65532
 EXPOSE 8090
