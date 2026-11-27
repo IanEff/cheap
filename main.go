@@ -2,9 +2,9 @@
 // cluster. A Recurser logs in through batchmate.id, makes their sandbox
 // namespace, launches containers as HeapApps and watches them come up.
 //
-// cHeap holds no rights of its own over anyone's apps. Every Kubernetes call it
-// makes impersonates the logged-in Recurser, so the cluster's RBAC and
-// admission policies decide what each person may do, exactly as for kubectl.
+// cHeap has no rights in the cluster. Every Kubernetes call it makes carries
+// the logged-in Recurser's own id token, so the cluster's RBAC and admission
+// policies decide what each person may do, exactly as for kubectl.
 package main
 
 import (

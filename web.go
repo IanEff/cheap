@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -61,22 +62,34 @@ func securityHeaders(h http.Handler) http.Handler {
 // browser to log in.
 func (s *server) signedIn(h func(http.ResponseWriter, *http.Request, *as)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u, ok := s.auth.current(r)
-		if !ok {
+		c, err := s.client(r)
+		if errors.Is(err, errLoginAgain) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				http.Error(w, "not logged in", http.StatusUnauthorized)
+				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
-		c, err := s.kube.as(u)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		h(w, r, c)
 	}
+}
+
+// client is a cluster client as the logged-in person, or errLoginAgain.
+func (s *server) client(r *http.Request) (*as, error) {
+	sess := s.auth.current(r)
+	if sess == nil {
+		return nil, errLoginAgain
+	}
+	tok, err := s.auth.token(r.Context(), sess)
+	if err != nil {
+		return nil, err
+	}
+	return s.kube.as(sess.user, tok)
 }
 
 type homeData struct {
@@ -91,11 +104,16 @@ type homeData struct {
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	d := homeData{Err: r.URL.Query().Get("err"), Msg: r.URL.Query().Get("msg")}
-	if u, ok := s.auth.current(r); ok {
+	if sess := s.auth.current(r); sess != nil {
+		u := sess.user
 		d.User = &u
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		c, err := s.kube.as(u)
+		c, err := s.client(r)
+		if errors.Is(err, errLoginAgain) {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
 		if err == nil {
 			d.HasSandbox, d.SandboxReady, err = c.sandbox(ctx)
 		}

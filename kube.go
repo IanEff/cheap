@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -25,27 +27,38 @@ var (
 	heapSandboxes = schema.GroupVersionResource{Group: "heap.recurse.com", Version: "v1alpha1", Resource: "heapsandboxes"}
 )
 
-// impersonatedGroups are the only groups cHeap acts with: what every
-// batchmate.id login gets. Never heap:admins, so an admin using cHeap has a
-// Recurser's rights, and cHeap's ServiceAccount is allowed to impersonate
-// these two groups and no others.
-var impersonatedGroups = []string{"batchmate:recursers", "system:authenticated"}
-
-// kube makes Kubernetes clients that act as one user each.
+// kube makes Kubernetes clients that carry one person's own id token each.
+// cHeap has no credentials of its own: base knows where the API server is and
+// which CA to trust, nothing else.
 type kube struct {
 	base *rest.Config
 }
 
-// newKube uses the in-cluster ServiceAccount, or KUBECONFIG outside the
-// cluster.
+// defaultKubeCA is where the cluster CA is mounted in cHeap's pod: the
+// kube-root-ca.crt ConfigMap, since the ServiceAccount token isn't mounted.
+const defaultKubeCA = "/etc/cheap/kube-ca/ca.crt"
+
+// newKube finds the API server. In the cluster that's KUBERNETES_SERVICE_HOST
+// with the CA in CHEAP_KUBE_CA; outside, the server and CA from KUBECONFIG,
+// whose credentials are dropped.
 func newKube() (*kube, error) {
-	cfg, err := rest.InClusterConfig()
-	if err != nil {
-		rules := clientcmd.NewDefaultClientConfigLoadingRules()
-		cfg, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).ClientConfig()
-		if err != nil {
-			return nil, fmt.Errorf("no in-cluster config and no usable KUBECONFIG: %w", err)
+	var cfg *rest.Config
+	if host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT"); host != "" && port != "" {
+		ca := os.Getenv("CHEAP_KUBE_CA")
+		if ca == "" {
+			ca = defaultKubeCA
 		}
+		cfg = &rest.Config{
+			Host:            "https://" + net.JoinHostPort(host, port),
+			TLSClientConfig: rest.TLSClientConfig{CAFile: ca},
+		}
+	} else {
+		rules := clientcmd.NewDefaultClientConfigLoadingRules()
+		kc, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, nil).ClientConfig()
+		if err != nil {
+			return nil, fmt.Errorf("not in a cluster and no usable KUBECONFIG: %w", err)
+		}
+		cfg = rest.AnonymousClientConfig(kc)
 	}
 	cfg.UserAgent = "cheap"
 	return &kube{base: cfg}, nil
@@ -58,9 +71,11 @@ type as struct {
 	cs  kubernetes.Interface
 }
 
-func (k *kube) as(u user) (*as, error) {
+// as is a client that is u: it sends u's own id token, so the API server
+// checks u's rights exactly as it does for u's kubectl.
+func (k *kube) as(u user, idToken string) (*as, error) {
 	cfg := rest.CopyConfig(k.base)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: u.Username(), Groups: impersonatedGroups}
+	cfg.BearerToken = idToken
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, err

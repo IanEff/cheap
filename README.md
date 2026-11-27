@@ -4,11 +4,13 @@
 
 The launch page for Heap, the Recurse Center's community Kubernetes cluster. Log in with your RC account, make your sandbox, launch a container, and it's at an HTTPS URL a few seconds later.
 
-cHeap holds no rights over anyone's apps. Every call it makes to Kubernetes impersonates the person logged in, as `rc:<RC id>` in the groups `batchmate:recursers` and `system:authenticated`, so the cluster's RBAC and admission policies decide what each person may do, the same as for `kubectl`. It never acts as `heap:admins`, so an admin using cHeap has a Recurser's rights.
+cHeap has no rights in the cluster at all. Every call it makes to Kubernetes carries the logged-in person's own id token from batchmate.id, the same kind of token kubectl sends, so the API server sees `rc:<RC id>` and the cluster's RBAC and admission policies decide what that person may do. Its pod mounts no ServiceAccount token.
+
+An earlier version impersonated each user instead. Kubernetes can't limit a ServiceAccount to impersonating some users and not others, and Heap has users such as `system:kube-controller-manager` that can read every Secret, so whoever held cHeap's token could have become them. With each person's own token, a leak exposes only the sessions open at the time.
 
 ## What it does
 
-| Page action | What cHeap asks Kubernetes for, as you |
+| Page action | What cHeap asks Kubernetes for, with your token |
 |---|---|
 | Make my sandbox | Create HeapSandbox `u-<your RC id>` |
 | Launch | Create a HeapApp in `u-<your RC id>` |
@@ -22,7 +24,9 @@ HeapApp and HeapSandbox are kro kinds defined in heap-k8s's `platform/heapapp`, 
 
 batchmate.id, the OIDC gateway in front of recurse.com, with a confidential client. batchmate.id requires PKCE on every authorize request, so every login carries an S256 challenge, plus state and a nonce. cHeap accepts only id tokens whose `idp_issuer` is `https://www.recurse.com`, and takes the RC id from `idp_subject`.
 
-Sessions live in memory for eight hours. A restart logs everyone out, and cHeap runs as one replica.
+The id token, its expiry and the refresh token stay in cHeap's memory, in the session; the browser holds only a random session id. cHeap refreshes the id token two minutes before it expires. If batchmate.id gives no refresh token, or a refresh fails, the next page sends you to log in again. Sessions last at most eight hours. A restart logs everyone out, and cHeap runs as one replica.
+
+The API server has to accept tokens issued to cHeap's client. On Heap, cluster-config lists it in `k3s_oidc_extra_audiences`.
 
 Every POST must come from cHeap's own origin (`http.CrossOriginProtection`), and the Content-Security-Policy allows only cHeap's own scripts and styles.
 
@@ -36,7 +40,7 @@ Every POST must come from cHeap's own origin (`http.CrossOriginProtection`), and
 | `CHEAP_OIDC_CLIENT_ID` | none | |
 | `CHEAP_OIDC_CLIENT_SECRET` | none | On Heap, Secret `cheap/cheap-oidc`, from cluster-config's ansible-vault |
 
-In the cluster it uses its ServiceAccount, which may impersonate users and only the two groups above. Outside, it uses `KUBECONFIG`, whose credentials must be allowed to impersonate.
+In the cluster it finds the API server from `KUBERNETES_SERVICE_HOST` and trusts the CA at `CHEAP_KUBE_CA` (default `/etc/cheap/kube-ca/ca.crt`, the `kube-root-ca.crt` ConfigMap). Outside, it takes the server and CA from `KUBECONFIG` and drops that file's credentials.
 
 ```sh
 cp .env.example .env   # fill in the secret and KUBECONFIG
