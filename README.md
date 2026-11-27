@@ -1,4 +1,4 @@
-# cHeap
+# cHeap: a low-effort alternative to wrestling with Kubernetes
 
 <img src="static/logo.svg" alt="A gopher in a sheep costume" width="96" align="right">
 
