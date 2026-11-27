@@ -1,0 +1,3 @@
+# Local settings, including the OIDC client secret. Never commit.
+.env
+/cheap

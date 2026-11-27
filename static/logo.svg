@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="A gopher in a sheep costume">
+  <!-- The fleece: a ring of puffs around the face. -->
+  <g fill="#fbfaf6" stroke="#d9d4c7" stroke-width="1.2">
+    <circle cx="32" cy="12" r="9"/>
+    <circle cx="19" cy="16" r="8.5"/>
+    <circle cx="45" cy="16" r="8.5"/>
+    <circle cx="12" cy="28" r="8"/>
+    <circle cx="52" cy="28" r="8"/>
+    <circle cx="14" cy="42" r="8.5"/>
+    <circle cx="50" cy="42" r="8.5"/>
+    <circle cx="24" cy="52" r="8.5"/>
+    <circle cx="40" cy="52" r="8.5"/>
+    <circle cx="32" cy="55" r="7"/>
+  </g>
+  <!-- Sheep ears on the costume's hood. -->
+  <ellipse cx="7" cy="20" rx="6" ry="3" transform="rotate(-30 7 20)" fill="#3b3a36"/>
+  <ellipse cx="57" cy="20" rx="6" ry="3" transform="rotate(30 57 20)" fill="#3b3a36"/>
+  <!-- The gopher's face peeking out. -->
+  <ellipse cx="32" cy="34" rx="15" ry="16" fill="#6ad7e5" stroke="#2c8c99" stroke-width="1.2"/>
+  <!-- Eyes. -->
+  <circle cx="25" cy="29" r="6" fill="#fff" stroke="#2c8c99" stroke-width="1"/>
+  <circle cx="39" cy="29" r="6" fill="#fff" stroke="#2c8c99" stroke-width="1"/>
+  <circle cx="26.5" cy="30" r="2.6" fill="#1d232a"/>
+  <circle cx="40.5" cy="30" r="2.6" fill="#1d232a"/>
+  <circle cx="27.4" cy="29" r="0.9" fill="#fff"/>
+  <circle cx="41.4" cy="29" r="0.9" fill="#fff"/>
+  <!-- Snout, nose and the buck teeth. -->
+  <ellipse cx="32" cy="40" rx="6.5" ry="4.5" fill="#f4e3c8"/>
+  <ellipse cx="32" cy="37.6" rx="2.6" ry="1.8" fill="#1d232a"/>
+  <rect x="29.6" y="42.6" width="2.3" height="3.6" rx="0.6" fill="#fff" stroke="#c9c2b3" stroke-width="0.6"/>
+  <rect x="32.1" y="42.6" width="2.3" height="3.6" rx="0.6" fill="#fff" stroke="#c9c2b3" stroke-width="0.6"/>
+  <!-- A tuft of fleece over the brow. -->
+  <g fill="#fbfaf6" stroke="#d9d4c7" stroke-width="1">
+    <circle cx="27" cy="19.5" r="4.2"/>
+    <circle cx="32" cy="18" r="4.6"/>
+    <circle cx="37" cy="19.5" r="4.2"/>
+  </g>
+</svg>
