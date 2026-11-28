@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -26,9 +27,10 @@ var page = template.Must(template.ParseFS(templateFS, "templates/*.html"))
 type server struct {
 	auth *auth
 	kube *kube
+	gh   *github // nil when cHeap has no bot token: no Keep it
 }
 
-func newServer(a *auth, k *kube) *server { return &server{auth: a, kube: k} }
+func newServer(a *auth, k *kube, gh *github) *server { return &server{auth: a, kube: k, gh: gh} }
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -43,6 +45,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /sandbox", s.signedIn(s.makeSandbox))
 	mux.HandleFunc("POST /apps", s.signedIn(s.launch))
 	mux.HandleFunc("POST /apps/{name}/delete", s.signedIn(s.deleteApp))
+	mux.HandleFunc("POST /apps/{name}/keep", s.signedIn(s.keep))
 	mux.HandleFunc("GET /apps/{name}/logs", s.signedIn(s.logs))
 	// Every form posts to the same origin; a cross-site POST is refused
 	// before it reaches a handler.
@@ -97,13 +100,14 @@ type homeData struct {
 	SandboxReady bool
 	HasSandbox   bool
 	Apps         []app
+	CanKeep      bool
 	Err          string
 	Msg          string
 	Error        string
 }
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
-	d := homeData{Err: r.URL.Query().Get("err"), Msg: r.URL.Query().Get("msg")}
+	d := homeData{Err: r.URL.Query().Get("err"), Msg: r.URL.Query().Get("msg"), CanKeep: s.gh != nil}
 	if sess := s.auth.current(r); sess != nil {
 		u := sess.user
 		d.User = &u
@@ -144,7 +148,7 @@ func (s *server) apiApps(w http.ResponseWriter, r *http.Request, c *as) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": apiMessage(err)})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"sandbox": exists, "sandboxReady": ready, "apps": apps})
+	_ = json.NewEncoder(w).Encode(map[string]any{"sandbox": exists, "sandboxReady": ready, "apps": apps, "canKeep": s.gh != nil})
 }
 
 func back(w http.ResponseWriter, r *http.Request, key, text string) {
@@ -195,6 +199,63 @@ func (s *server) deleteApp(w http.ResponseWriter, r *http.Request, c *as) {
 	}
 	slog.Info("delete", "user", c.u.Username(), "app", name)
 	back(w, r, "msg", "Deleted "+name+".")
+}
+
+// keep makes a sandbox app permanent: apps/<name>/app.yaml in heap-k8s, in a
+// pull request the bot opens and merges. Argo CD then deploys app-<name>.
+// The HeapApp is read with the user's own token, so only its owner can keep
+// it; the sandbox copy keeps running until they delete it.
+func (s *server) keep(w http.ResponseWriter, r *http.Request, c *as) {
+	if s.gh == nil {
+		back(w, r, "err", "Keep it isn't set up on this cHeap.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	a, err := c.app(ctx, r.PathValue("name"))
+	if err != nil {
+		back(w, r, "err", apiMessage(err))
+		return
+	}
+	if a.Kept != "" {
+		back(w, r, "msg", a.Name+" is already kept: "+a.Kept)
+		return
+	}
+	hosts, err := s.gh.platformHosts(ctx)
+	if err != nil {
+		slog.Error("keep", "user", c.u.Username(), "app", a.Name, "err", err)
+		back(w, r, "err", "Couldn't read heap-k8s: "+err.Error())
+		return
+	}
+	if why := keepCheck(a, hosts); why != "" {
+		back(w, r, "err", why)
+		return
+	}
+	title := "feat(apps): keep " + a.Name + " from cHeap"
+	body := fmt.Sprintf("Kept from cHeap by %s (%s), from their sandbox %s.\n\n"+
+		"cHeap opened this pull request and merged it as the merge bot. Argo CD deploys it as `app-%s`, "+
+		"from `charts/rc-app-template`.", c.u.Username(), c.u.Name, c.u.Sandbox(), a.Name)
+	pr, err := s.gh.keep(ctx, a.Name, appYAML(c.u, a), title, body)
+	switch {
+	case errors.Is(err, errExists):
+		back(w, r, "err", "heap-k8s already has an app called "+a.Name+". Relaunch it under another name to keep it.")
+		return
+	case pr == nil && err != nil:
+		slog.Error("keep", "user", c.u.Username(), "app", a.Name, "err", err)
+		back(w, r, "err", "Couldn't open the pull request: "+err.Error())
+		return
+	}
+	if mErr := c.markKept(ctx, a.Name, pr.URL); mErr != nil {
+		slog.Error("keep: mark", "user", c.u.Username(), "app", a.Name, "err", mErr)
+	}
+	if err != nil {
+		slog.Error("keep: merge", "user", c.u.Username(), "app", a.Name, "pr", pr.URL, "err", err)
+		back(w, r, "err", "Opened "+pr.URL+" but couldn't merge it ("+err.Error()+"). Anyone with write access to heap-k8s can merge it.")
+		return
+	}
+	slog.Info("keep", "user", c.u.Username(), "app", a.Name, "pr", pr.URL)
+	back(w, r, "msg", fmt.Sprintf("Kept %s: %s is merged. Argo CD deploys app-%s within a minute or so, at https://%s.k8s.cluster.recurse.com.",
+		a.Name, pr.URL, a.Name, a.Name))
 }
 
 func (s *server) logs(w http.ResponseWriter, r *http.Request, c *as) {

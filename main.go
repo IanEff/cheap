@@ -30,6 +30,11 @@ type config struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
+	// GitHubToken is the merge bot's token. Without it there is no Keep it.
+	GitHubToken string
+	// GitHubRepo is heap-k8s, owner/name; GitHubAPI is GitHub's API.
+	GitHubRepo string
+	GitHubAPI  string
 }
 
 func loadConfig() (config, error) {
@@ -44,6 +49,9 @@ func loadConfig() (config, error) {
 		Issuer:       get("CHEAP_ISSUER", "https://batchmate.id"),
 		ClientID:     os.Getenv("CHEAP_OIDC_CLIENT_ID"),
 		ClientSecret: os.Getenv("CHEAP_OIDC_CLIENT_SECRET"),
+		GitHubToken:  os.Getenv("CHEAP_GITHUB_TOKEN"),
+		GitHubRepo:   get("CHEAP_GITHUB_REPO", "recursecenter/heap-k8s"),
+		GitHubAPI:    get("CHEAP_GITHUB_API", "https://api.github.com"),
 	}
 	raw := get("CHEAP_URL", "http://localhost:8090")
 	u, err := url.Parse(raw)
@@ -83,7 +91,7 @@ func run() error {
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           newServer(auth, kube).routes(),
+		Handler:           newServer(auth, kube, newGitHub(cfg)).routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -92,7 +100,7 @@ func run() error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer)
+	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer, "keep", cfg.GitHubToken != "", "repo", cfg.GitHubRepo)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

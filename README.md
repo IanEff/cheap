@@ -17,8 +17,11 @@ An earlier version impersonated each user instead. Kubernetes can't limit a Serv
 | The app list | List HeapApps there, every three seconds |
 | Logs | The last 200 lines of the app's newest pod |
 | Delete | Delete the HeapApp; kro removes what it made |
+| Keep it | Read the HeapApp, then mark it kept. The pull request is the merge bot's, not yours: see below |
 
 HeapApp and HeapSandbox are kro kinds defined in heap-k8s's `platform/heapapp`, which says what they make and which policies guard them. cHeap only writes the fields they have.
+
+Keep it makes a sandbox app permanent. cHeap writes `apps/<name>/app.yaml` in heap-k8s with you as its owner and the app's image, port and public URL, then opens a pull request and merges it as the merge bot, using `CHEAP_GITHUB_TOKEN`. Argo CD deploys it as `app-<name>` at `https://<name>.k8s.cluster.recurse.com`, rendered by heap-k8s's `charts/rc-app-template`. cHeap checks the name and image against that chart's rules before opening anything, and refuses a name heap-k8s already has. It merges only the pull requests it opened. The sandbox copy keeps running until you delete it.
 
 ## Login
 
@@ -39,6 +42,9 @@ Every POST must come from cHeap's own origin (`http.CrossOriginProtection`), and
 | `CHEAP_ISSUER` | `https://batchmate.id` | |
 | `CHEAP_OIDC_CLIENT_ID` | none | |
 | `CHEAP_OIDC_CLIENT_SECRET` | none | On Heap, Secret `cheap/cheap-oidc`, from cluster-config's ansible-vault |
+| `CHEAP_GITHUB_TOKEN` | none | The merge bot's token. Without it there's no Keep it button. On Heap, Secret `cheap/cheap-github`, from cluster-config's ansible-vault |
+| `CHEAP_GITHUB_REPO` | `recursecenter/heap-k8s` | Where Keep it opens pull requests |
+| `CHEAP_GITHUB_API` | `https://api.github.com` | |
 
 In the cluster it finds the API server from `KUBERNETES_SERVICE_HOST` and trusts the CA at `CHEAP_KUBE_CA` (default `/etc/cheap/kube-ca/ca.crt`, the `kube-root-ca.crt` ConfigMap). Outside, it takes the server and CA from `KUBECONFIG` and drops that file's credentials.
 

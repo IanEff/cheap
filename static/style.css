@@ -70,7 +70,7 @@ button, .button {
   text-decoration: none;
   cursor: pointer;
 }
-button.quiet {
+button.quiet, a.quiet {
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--line);
@@ -78,6 +78,7 @@ button.quiet {
   font-weight: 500;
   font-size: 13px;
 }
+a.quiet { display: inline-block; text-decoration: none; }
 button.danger:hover { color: var(--bad); border-color: var(--bad); }
 .launch {
   display: grid;

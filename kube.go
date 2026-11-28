@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -98,7 +100,13 @@ type app struct {
 	State   string    `json:"state"`
 	Message string    `json:"message"`
 	Created time.Time `json:"created"`
+	// Kept is the Keep it pull request, once there is one.
+	Kept string `json:"kept"`
 }
+
+// keptAnnotation on a sandbox HeapApp holds its Keep it pull request's URL,
+// so the page knows it's kept after a restart of cHeap.
+const keptAnnotation = "heap.recurse.com/kept"
 
 // sandbox reports whether the user's HeapSandbox exists and is Ready.
 func (c *as) sandbox(ctx context.Context) (exists, ready bool, err error) {
@@ -131,21 +139,43 @@ func (c *as) apps(ctx context.Context) ([]app, error) {
 	}
 	out := make([]app, 0, len(list.Items))
 	for i := range list.Items {
-		obj := &list.Items[i]
-		a := app{Name: obj.GetName(), Created: obj.GetCreationTimestamp().Time}
-		a.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "image")
-		a.Port, _, _ = unstructured.NestedInt64(obj.Object, "spec", "port")
-		a.Public, _, _ = unstructured.NestedBool(obj.Object, "spec", "public")
-		a.URL, _, _ = unstructured.NestedString(obj.Object, "status", "url")
-		a.State, _, _ = unstructured.NestedString(obj.Object, "status", "state")
-		a.Ready, a.Message = readyCondition(obj)
-		if !a.Public {
-			a.URL = ""
-		}
-		out = append(out, a)
+		out = append(out, appFrom(&list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
 	return out, nil
+}
+
+// app reads one HeapApp in the user's sandbox.
+func (c *as) app(ctx context.Context, name string) (app, error) {
+	obj, err := c.dyn.Resource(heapApps).Namespace(c.u.Sandbox()).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return app{}, err
+	}
+	return appFrom(obj), nil
+}
+
+func appFrom(obj *unstructured.Unstructured) app {
+	a := app{Name: obj.GetName(), Created: obj.GetCreationTimestamp().Time, Kept: obj.GetAnnotations()[keptAnnotation]}
+	a.Image, _, _ = unstructured.NestedString(obj.Object, "spec", "image")
+	a.Port, _, _ = unstructured.NestedInt64(obj.Object, "spec", "port")
+	a.Public, _, _ = unstructured.NestedBool(obj.Object, "spec", "public")
+	a.URL, _, _ = unstructured.NestedString(obj.Object, "status", "url")
+	a.State, _, _ = unstructured.NestedString(obj.Object, "status", "state")
+	a.Ready, a.Message = readyCondition(obj)
+	if !a.Public {
+		a.URL = ""
+	}
+	return a
+}
+
+// markKept records an app's Keep it pull request on its HeapApp, as the user.
+func (c *as) markKept(ctx context.Context, name, prURL string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{keptAnnotation: prURL}}})
+	if err != nil {
+		return err
+	}
+	_, err = c.dyn.Resource(heapApps).Namespace(c.u.Sandbox()).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: "cheap"})
+	return err
 }
 
 // launchRequest is the launch form.
