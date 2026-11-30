@@ -55,3 +55,7 @@ go run .
 ```
 
 The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively; the Dockerfile has the `buildx` line.
+
+## Feedback
+
+Bugs and requests go in [this repo's issues](https://github.com/IanEff/cheap/issues). Say what you launched (name and image) and what the page showed you; the status column carries the HeapApp's own message, so paste that too. Questions about Heap itself, such as quotas, the cluster's policies or why an image won't run as non-root, belong in the heap community cluster channel on RC's Zulip, where the people who run the cluster will see them.
