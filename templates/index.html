@@ -126,10 +126,14 @@ spec:
       - {name: PGPASSWORD, secret: true, template: "{{"{{ .Password }}"}}"}
 EOF
 kubectl get db -n {{.User.Sandbox}}</pre>
-      <p class="hint">A psql prompt, reading the password from the Secret (what it prints lands in Loki, where every Recurser can read it):</p>
-      <pre>kubectl -n {{.User.Sandbox}} run psql --rm -it --restart=Never --image=postgres:18 --overrides='
-{"spec": {"containers": [{"name": "psql", "image": "postgres:18", "stdin": true, "tty": true,
-  "command": ["psql"], "envFrom": [{"secretRef": {"name": "mydb-creds"}}]}]}}'</pre>
+      <p class="hint">A psql pod that loads the Secret and finishes after an hour, then a prompt, a file loaded over stdin, and a dump:</p>
+      <pre>kubectl -n {{.User.Sandbox}} run psql --restart=Never --image=postgres:18 --overrides='
+{"spec": {"containers": [{"name": "psql", "image": "postgres:18", "command": ["sleep", "3600"],
+  "envFrom": [{"secretRef": {"name": "mydb-creds"}}]}]}}'
+kubectl -n {{.User.Sandbox}} wait --for=condition=Ready pod/psql
+kubectl -n {{.User.Sandbox}} exec -it psql -- psql
+kubectl -n {{.User.Sandbox}} exec -i psql -- psql &lt; schema.sql
+kubectl -n {{.User.Sandbox}} exec psql -- pg_dump --no-owner &gt; backup.sql</pre>
       <p class="hint">Everything else, apps included: <a href="https://github.com/recursecenter/heap-k8s/blob/main/docs/postgres.md" target="_blank" rel="noopener">docs/postgres.md</a> in heap-k8s.</p>
     </details>
   </section>
