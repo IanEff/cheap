@@ -94,6 +94,50 @@
     <pre id="logtext"></pre>
   </section>
 
+  {{/* A reminder of a feature to come: the button only shows the kubectl
+       recipe. Made for real, it would apply the Database with the person's
+       own token and list their databases, like the apps above. */}}
+  <section class="card">
+    <h2>Databases</h2>
+    <p class="muted">Your sandbox can have Postgres databases of its own, in Heap's shared cluster, with pgvector and PostGIS installed. Nothing in them is backed up.</p>
+    <details class="db">
+      <summary class="button">Make a database</summary>
+      <p class="hint">There's no button that does it yet. With kubectl, this makes <code>mydb</code> and a Secret <code>mydb-creds</code> holding <code>DATABASE_URL</code> and libpq's <code>PG*</code> variables:</p>
+      <pre>kubectl apply -n {{.User.Sandbox}} -f - &lt;&lt;'EOF'
+apiVersion: kinda.rocks/v1beta1
+kind: Database
+metadata:
+  name: mydb
+spec:
+  instance: community
+  secretName: mydb-creds
+  deletionProtected: true
+  postgres:
+    template: heap_template
+  credentials:
+    templates:
+      - name: DATABASE_URL
+        secret: true
+        template: "postgresql://{{"{{ .Username }}:{{ .Password }}@{{ .Hostname }}:{{ .Port }}/{{ .Database }}"}}"
+      - {name: PGHOST, secret: true, template: "{{"{{ .Hostname }}"}}"}
+      - {name: PGPORT, secret: true, template: "{{"{{ .Port }}"}}"}
+      - {name: PGDATABASE, secret: true, template: "{{"{{ .Database }}"}}"}
+      - {name: PGUSER, secret: true, template: "{{"{{ .Username }}"}}"}
+      - {name: PGPASSWORD, secret: true, template: "{{"{{ .Password }}"}}"}
+EOF
+kubectl get db -n {{.User.Sandbox}}</pre>
+      <p class="hint">A psql pod that loads the Secret and finishes after an hour, then a prompt, a file loaded over stdin, and a dump:</p>
+      <pre>kubectl -n {{.User.Sandbox}} run psql --restart=Never --image=postgres:18 --overrides='
+{"spec": {"containers": [{"name": "psql", "image": "postgres:18", "command": ["sleep", "3600"],
+  "envFrom": [{"secretRef": {"name": "mydb-creds"}}]}]}}'
+kubectl -n {{.User.Sandbox}} wait --for=condition=Ready pod/psql
+kubectl -n {{.User.Sandbox}} exec -it psql -- psql
+kubectl -n {{.User.Sandbox}} exec -i psql -- psql &lt; schema.sql
+kubectl -n {{.User.Sandbox}} exec psql -- pg_dump --no-owner &gt; backup.sql</pre>
+      <p class="hint">Everything else, apps included: <a href="https://github.com/recursecenter/heap-k8s/blob/main/docs/postgres.md" target="_blank" rel="noopener">docs/postgres.md</a> in heap-k8s.</p>
+    </details>
+  </section>
+
   <section class="card">
     <h2>The same thing with kubectl</h2>
     <pre>kubectl get heapapps -n {{.User.Sandbox}}

@@ -117,6 +117,9 @@ a { color: var(--accent); }
 .banner.good { background: color-mix(in srgb, var(--ok) 14%, var(--card)); }
 .banner.bad { background: color-mix(in srgb, var(--bad) 14%, var(--card)); }
 #logbox pre { max-height: 360px; overflow: auto; white-space: pre-wrap; }
+details.db summary { list-style: none; margin-top: 12px; }
+details.db summary::-webkit-details-marker { display: none; }
+details.db pre { margin-top: 8px; }
 @media (max-width: 640px) {
   .launch label.wide { grid-column: auto; }
   th:nth-child(4), td:nth-child(4) { display: none; }
