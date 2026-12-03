@@ -1,4 +1,9 @@
-package main
+// Package login logs Recursers in through batchmate.id, the OIDC gateway in
+// front of recurse.com, and keeps their sessions in memory. A session holds
+// the id token batchmate.id issued to cHeap for that person, which is what
+// cHeap shows the API server on their behalf. The browser holds only the
+// session's random id. A restart logs everyone out.
+package login
 
 import (
 	"context"
@@ -8,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -25,25 +31,22 @@ const (
 	rcIssuer = "https://www.recurse.com"
 )
 
-// user is who a session belongs to. RCID is the Recurser's RC id, which
-// Heap's API server turns into the username rc:<RCID>.
-type user struct {
+// User is a Recurser, known by their RC id.
+type User struct {
 	RCID string
 	Name string
 }
 
-// Username is the Kubernetes username Heap gives this user.
-func (u user) Username() string { return "rc:" + u.RCID }
+// Username is the Kubernetes username Heap's API server gives u: what
+// `kubectl auth whoami` prints, and what heap-k8s's owners lists name.
+func (u User) Username() string { return "rc:" + u.RCID }
 
-// Sandbox is the name of this user's HeapSandbox and namespace.
-func (u user) Sandbox() string { return "u-" + u.RCID }
-
-// session is one login. Its tokens are the ones batchmate.id issued to cHeap
+// Session is one login. Its tokens are the ones batchmate.id issued to cHeap
 // for this person; cHeap shows the id token to the API server on every call,
 // as kubectl does, and refreshes it before it expires. None of it leaves the
 // server: the browser holds only the session's random id.
-type session struct {
-	user    user
+type Session struct {
+	user    User
 	expires time.Time
 
 	mu      sync.Mutex // guards the token fields
@@ -60,24 +63,33 @@ type pendingLogin struct {
 	expires  time.Time
 }
 
-// auth does the batchmate.id login and keeps sessions in memory. A restart
-// logs everyone out.
-type auth struct {
+// Config is what a [Login] needs: batchmate.id's issuer, cHeap's client, and
+// URL, where browsers reach cHeap. The redirect is URL plus /callback.
+type Config struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	URL          *url.URL
+}
+
+// Login does the batchmate.id login and keeps the sessions.
+type Login struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	secure   bool
 
 	mu       sync.Mutex
-	sessions map[string]*session
+	sessions map[string]*Session
 	logins   map[string]pendingLogin
 }
 
-func newAuth(ctx context.Context, cfg config) (*auth, error) {
+// New finds batchmate.id's endpoints and keys by OIDC discovery.
+func New(ctx context.Context, cfg Config) (*Login, error) {
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("OIDC discovery at %s: %w", cfg.Issuer, err)
 	}
-	return &auth{
+	return &Login{
 		oauth: oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
@@ -88,7 +100,7 @@ func newAuth(ctx context.Context, cfg config) (*auth, error) {
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
 		secure:   cfg.URL.Scheme == "https",
-		sessions: map[string]*session{},
+		sessions: map[string]*Session{},
 		logins:   map[string]pendingLogin{},
 	}, nil
 }
@@ -101,38 +113,40 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func (a *auth) setCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {
-	http.SetCookie(w, &http.Cookie{
+func (l *Login) setCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {
+	// Secure follows CHEAP_URL: on Heap it is https, and a local run is plain
+	// http, where a Secure cookie would never come back.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // see above
 		Name:     name,
 		Value:    value,
 		Path:     "/",
 		MaxAge:   int(ttl.Seconds()),
 		HttpOnly: true,
-		Secure:   a.secure,
+		Secure:   l.secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
-// login sends the browser to batchmate.id. batchmate.id refuses any
+// Start sends the browser to batchmate.id. batchmate.id refuses any
 // authorize request without PKCE, so every login carries an S256 challenge.
-func (a *auth) login(w http.ResponseWriter, r *http.Request) {
+func (l *Login) Start(w http.ResponseWriter, r *http.Request) {
 	state, p := randomToken(), pendingLogin{
 		verifier: oauth2.GenerateVerifier(),
 		nonce:    randomToken(),
 		expires:  time.Now().Add(loginTTL),
 	}
-	a.mu.Lock()
-	a.logins[state] = p
-	a.mu.Unlock()
-	a.setCookie(w, loginCookie, state, loginTTL)
-	http.Redirect(w, r, a.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(p.verifier), oidc.Nonce(p.nonce)), http.StatusFound)
+	l.mu.Lock()
+	l.logins[state] = p
+	l.mu.Unlock()
+	l.setCookie(w, loginCookie, state, loginTTL)
+	http.Redirect(w, r, l.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(p.verifier), oidc.Nonce(p.nonce)), http.StatusFound)
 }
 
-// callback finishes the login: the state must match this browser's cookie,
+// Callback finishes the login: the state must match this browser's cookie,
 // the id token must verify and carry the nonce, and the login must come from
 // recurse.com.
-func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
-	s, err := a.finishLogin(r)
+func (l *Login) Callback(w http.ResponseWriter, r *http.Request) {
+	s, err := l.finishLogin(r)
 	if err != nil {
 		slog.Warn("login failed", "err", err)
 		http.Error(w, "Login failed: "+err.Error(), http.StatusUnauthorized)
@@ -140,42 +154,42 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	u := s.user
 	id := randomToken()
-	a.mu.Lock()
-	a.sessions[id] = s
-	a.mu.Unlock()
-	a.setCookie(w, loginCookie, "", -time.Second)
-	a.setCookie(w, sessionCookie, id, sessionTTL)
+	l.mu.Lock()
+	l.sessions[id] = s
+	l.mu.Unlock()
+	l.setCookie(w, loginCookie, "", -time.Second)
+	l.setCookie(w, sessionCookie, id, sessionTTL)
 	slog.Info("login", "user", u.Username(), "name", u.Name, "refreshable", s.refresh != "", "id_token_expires", s.idExp.Format(time.RFC3339))
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func (a *auth) finishLogin(r *http.Request) (*session, error) {
+func (l *Login) finishLogin(r *http.Request) (*Session, error) {
 	c, err := r.Cookie(loginCookie)
 	if err != nil || c.Value == "" || c.Value != r.URL.Query().Get("state") {
 		return nil, errors.New("state doesn't match this browser's login; start again")
 	}
-	a.mu.Lock()
-	p, ok := a.logins[c.Value]
-	delete(a.logins, c.Value)
-	a.mu.Unlock()
+	l.mu.Lock()
+	p, ok := l.logins[c.Value]
+	delete(l.logins, c.Value)
+	l.mu.Unlock()
 	if !ok || time.Now().After(p.expires) {
 		return nil, errors.New("login expired; start again")
 	}
 	if e := r.URL.Query().Get("error"); e != "" {
 		return nil, fmt.Errorf("batchmate.id said %s: %s", e, r.URL.Query().Get("error_description"))
 	}
-	tok, err := a.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(p.verifier))
+	tok, err := l.oauth.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(p.verifier))
 	if err != nil {
 		return nil, fmt.Errorf("token exchange: %w", err)
 	}
-	raw, idt, u, err := a.verifyIDToken(r.Context(), tok)
+	raw, idt, u, err := l.verifyIDToken(r.Context(), tok)
 	if err != nil {
 		return nil, err
 	}
 	if idt.Nonce != p.nonce {
 		return nil, errors.New("id token nonce doesn't match")
 	}
-	return &session{
+	return &Session{
 		user:    u,
 		expires: time.Now().Add(sessionTTL),
 		idToken: raw,
@@ -186,14 +200,14 @@ func (a *auth) finishLogin(r *http.Request) (*session, error) {
 
 // verifyIDToken checks the id token in a token response and reads who it's
 // for. Only recurse.com logins with a numeric RC id get through.
-func (a *auth) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *oidc.IDToken, user, error) {
+func (l *Login) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *oidc.IDToken, User, error) {
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok || raw == "" {
-		return "", nil, user{}, errors.New("no id_token in the token response")
+		return "", nil, User{}, errors.New("no id_token in the token response")
 	}
-	idt, err := a.verifier.Verify(ctx, raw)
+	idt, err := l.verifier.Verify(ctx, raw)
 	if err != nil {
-		return "", nil, user{}, fmt.Errorf("id token: %w", err)
+		return "", nil, User{}, fmt.Errorf("id token: %w", err)
 	}
 	var claims struct {
 		Name       string `json:"name"`
@@ -201,43 +215,59 @@ func (a *auth) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *o
 		IDPSubject string `json:"idp_subject"`
 	}
 	if err := idt.Claims(&claims); err != nil {
-		return "", nil, user{}, fmt.Errorf("id token claims: %w", err)
+		return "", nil, User{}, fmt.Errorf("id token claims: %w", err)
 	}
 	if claims.IDPIssuer != rcIssuer || claims.IDPSubject == "" {
-		return "", nil, user{}, fmt.Errorf("not a recurse.com login (idp_issuer %q)", claims.IDPIssuer)
+		return "", nil, User{}, fmt.Errorf("not a recurse.com login (idp_issuer %q)", claims.IDPIssuer)
 	}
 	for _, r := range claims.IDPSubject {
 		if r < '0' || r > '9' {
-			return "", nil, user{}, fmt.Errorf("RC id %q isn't a number", claims.IDPSubject)
+			return "", nil, User{}, fmt.Errorf("RC id %q isn't a number", claims.IDPSubject)
 		}
 	}
-	return raw, idt, user{RCID: claims.IDPSubject, Name: claims.Name}, nil
+	return raw, idt, User{RCID: claims.IDPSubject, Name: claims.Name}, nil
 }
 
-// errLoginAgain means the session's token has run out and can't be
+// ErrNotLoggedIn means this browser has no session.
+var ErrNotLoggedIn = errors.New("not logged in")
+
+// ErrLoginAgain means the session's token has run out and can't be
 // refreshed; the person has to log in again.
-var errLoginAgain = errors.New("your login has expired; log in again")
+var ErrLoginAgain = errors.New("your login has expired; log in again")
+
+// Who is the person logged in on this browser, and an id token of theirs
+// that's good for at least two more minutes. It returns [ErrNotLoggedIn] when
+// there's no session, and [ErrLoginAgain] when its token has run out and
+// can't be refreshed.
+func (l *Login) Who(r *http.Request) (User, string, error) {
+	s := l.current(r)
+	if s == nil {
+		return User{}, "", ErrNotLoggedIn
+	}
+	tok, err := l.token(r.Context(), s)
+	return s.user, tok, err
+}
 
 // token returns an id token for s that's good for at least two more minutes,
 // refreshing it if need be.
-func (a *auth) token(ctx context.Context, s *session) (string, error) {
+func (l *Login) token(ctx context.Context, s *Session) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Until(s.idExp) > 2*time.Minute {
 		return s.idToken, nil
 	}
 	if s.refresh == "" {
-		return "", errLoginAgain
+		return "", ErrLoginAgain
 	}
-	tok, err := a.oauth.TokenSource(ctx, &oauth2.Token{RefreshToken: s.refresh}).Token()
+	tok, err := l.oauth.TokenSource(ctx, &oauth2.Token{RefreshToken: s.refresh}).Token()
 	if err != nil {
 		slog.Warn("refresh failed", "user", s.user.Username(), "err", err)
-		return "", errLoginAgain
+		return "", ErrLoginAgain
 	}
-	raw, idt, u, err := a.verifyIDToken(ctx, tok)
+	raw, idt, u, err := l.verifyIDToken(ctx, tok)
 	if err != nil || u.RCID != s.user.RCID {
 		slog.Warn("refresh gave no usable id token", "user", s.user.Username(), "err", err)
-		return "", errLoginAgain
+		return "", ErrLoginAgain
 	}
 	s.idToken, s.idExp = raw, idt.Expiry
 	if tok.RefreshToken != "" {
@@ -248,39 +278,40 @@ func (a *auth) token(ctx context.Context, s *session) (string, error) {
 }
 
 // current returns the live session for this browser, or nil.
-func (a *auth) current(r *http.Request) *session {
+func (l *Login) current(r *http.Request) *Session {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	now := time.Now()
-	s, ok := a.sessions[c.Value]
+	s, ok := l.sessions[c.Value]
 	if !ok || now.After(s.expires) {
-		delete(a.sessions, c.Value)
+		delete(l.sessions, c.Value)
 		s = nil
 	}
 	// Drop other expired sessions and abandoned logins while the lock is held.
-	for id, o := range a.sessions {
+	for id, o := range l.sessions {
 		if now.After(o.expires) {
-			delete(a.sessions, id)
+			delete(l.sessions, id)
 		}
 	}
-	for st, p := range a.logins {
+	for st, p := range l.logins {
 		if now.After(p.expires) {
-			delete(a.logins, st)
+			delete(l.logins, st)
 		}
 	}
 	return s
 }
 
-func (a *auth) logout(w http.ResponseWriter, r *http.Request) {
+// Logout ends this browser's session.
+func (l *Login) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		a.mu.Lock()
-		delete(a.sessions, c.Value)
-		a.mu.Unlock()
+		l.mu.Lock()
+		delete(l.sessions, c.Value)
+		l.mu.Unlock()
 	}
-	a.setCookie(w, sessionCookie, "", -time.Second)
+	l.setCookie(w, sessionCookie, "", -time.Second)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

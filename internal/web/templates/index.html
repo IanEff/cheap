@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cHeap</title>
+  <link rel="icon" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+  <script src="/static/databases.js" defer></script>
+</head>
+<body>
+<header>
+  <img src="/static/logo.svg" alt="" class="logo">
+  <div class="brand">
+    <h1>c<span>Heap</span></h1>
+    <p>Containers on Heap, RC's community cluster. It's pronounced "sheep".</p>
+  </div>
+  {{with .User}}
+  <form method="post" action="/logout" class="who">
+    <span>{{.Name}} <code>{{.Username}}</code></span>
+    <button type="submit" class="quiet">Log out</button>
+  </form>
+  {{end}}
+</header>
+
+<main>
+{{with .Err}}<p class="banner bad">{{.}}</p>{{end}}
+{{with .Msg}}<p class="banner good">{{.}}</p>{{end}}
+{{with .Error}}<p class="banner bad">{{.}}</p>{{end}}
+
+{{if not .User}}
+{{template "welcome" .}}
+{{else if eq .State .Missing}}
+{{template "sandbox-missing" .}}
+{{else if eq .State .Making}}
+{{template "sandbox-making" .}}
+{{else}}
+{{template "apps" .}}
+{{end}}
+</main>
+<footer>
+  <a href="https://github.com/IanEff/cheap" target="_blank" rel="noopener">cHeap on GitHub</a>
+  · <a href="https://github.com/IanEff/cheap/issues" target="_blank" rel="noopener">Report a bug or ask for something</a>
+</footer>
+</body>
+</html>

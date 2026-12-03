@@ -1,0 +1,58 @@
+{{/* The sandbox is ready: launch, the app list, logs. */}}
+{{define "apps"}}
+  <section class="card">
+    <h2>Launch</h2>
+    <form method="post" action="/apps" class="launch">
+      <label>Name <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="40" placeholder="hello"></label>
+      <label class="wide">Image <input name="image" required placeholder="docker.io/nginxinc/nginx-unprivileged:1.27-alpine"></label>
+      <label>Port <input name="port" inputmode="numeric" placeholder="8080"></label>
+      <label>Host <input name="host" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63" placeholder="name-{{$.Sandbox}}"></label>
+      <label>Database <select name="database"><option value="">None</option>{{range .Databases}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select></label>
+      <label class="check"><input type="checkbox" name="public" checked> Public URL</label>
+      <button type="submit">Launch</button>
+    </form>
+    <p class="hint">Name the image's registry and pin a tag: <code>docker.io/library/…:1.2</code>, never <code>:latest</code>. It must run as a non-root user. The URL is <code>https://&lt;host&gt;.k8s.cluster.recurse.com</code>, reachable from RC's networks.</p>
+  </section>
+
+  <section class="card">
+    <h2>Your apps in <code>{{$.Sandbox}}</code></h2>
+    <table id="apps">
+      <thead><tr><th></th><th>Name</th><th>URL</th><th>Image</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+      {{range .Apps}}
+        <tr data-name="{{.Name}}">
+          <td><span class="dot {{if .Ready}}ok{{else}}wait{{end}}"></span></td>
+          <td>{{.Name}}</td>
+          <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.URL}}</a>{{else}}<span class="muted">private</span>{{end}}</td>
+          <td><code>{{.Image}}</code></td>
+          <td class="status">{{if .Ready}}Ready{{else}}{{.Message}}{{end}}</td>
+          <td class="actions">
+            <button type="button" class="quiet" data-logs="{{.Name}}">Logs</button>
+            <a class="quiet" href="/apps/{{.Name}}/app.yaml" target="_blank" rel="noopener">app.yaml</a>
+            {{if .Kept}}<a class="quiet" href="{{.Kept}}" target="_blank" rel="noopener">Kept</a>{{else if $.CanKeep}}<form method="post" action="/apps/{{.Name}}/keep"><button type="submit" class="quiet">Keep it</button></form>{{end}}
+            <form method="post" action="/apps/{{.Name}}/delete"><button type="submit" class="quiet danger">Delete</button></form>
+          </td>
+        </tr>
+      {{else}}
+        <tr class="empty"><td colspan="6">Nothing yet. Launch something.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    <span id="poll"></span>
+  </section>
+
+  <section class="card" id="logbox" hidden>
+    <h2>Logs: <span id="logname"></span> <button type="button" class="quiet" id="logclose">Close</button></h2>
+    <pre id="logtext"></pre>
+  </section>
+
+  {{template "databases" .}}
+
+  <section class="card">
+    <h2>What an app is</h2>
+    <p>Each app is an <code>app.yaml</code>, the same file heap-k8s's <code>apps/&lt;name&gt;/</code> holds, rendered by heap-k8s's own chart, <code>charts/rc-app-template</code>. cHeap keeps it in the ConfigMap <code>cheap-&lt;name&gt;</code>; deleting that deletes the app.</p>
+    <pre>kubectl get configmaps -n {{$.Sandbox}} -l app.kubernetes.io/managed-by=cheap
+kubectl get deployments,services,ingresses -n {{$.Sandbox}} -l heap.recurse.com/app</pre>
+    <p class="hint">Keep it commits the same <code>app.yaml</code> to heap-k8s as <code>apps/&lt;name&gt;/app.yaml</code>, where Argo CD runs it for good at <code>https://&lt;name&gt;.k8s.cluster.recurse.com</code>. The sandbox copy keeps running until you delete it.</p>
+  </section>
+{{end}}

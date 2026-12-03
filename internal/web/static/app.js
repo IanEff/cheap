@@ -31,9 +31,11 @@ function row(a, canKeep) {
     el("td", { textContent: a.name }),
     el("td", {}, url),
     el("td", {}, el("code", { textContent: a.image })),
-    el("td", { class: "status", textContent: a.ready ? "Ready" : (a.message || a.state || "starting") }),
+    el("td", { class: "status", textContent: a.ready ? "Ready" : (a.message || "starting") }),
     el("td", { class: "actions" },
-      el("button", { type: "button", class: "quiet", "data-logs": a.name, textContent: "Logs" }), keep, del));
+      el("button", { type: "button", class: "quiet", "data-logs": a.name, textContent: "Logs" }),
+      el("a", { class: "quiet", href: "/apps/" + encodeURIComponent(a.name) + "/app.yaml", target: "_blank", rel: "noopener", textContent: "app.yaml" }),
+      keep, del));
 }
 
 async function refresh() {

@@ -1,0 +1,41 @@
+{{/* Postgres databases in the sandbox: db-operator Databases in Heap's shared cluster. */}}
+{{define "databases"}}
+  <section class="card">
+    <h2>Databases</h2>
+    <p class="muted">Postgres 18 databases of your own, in Heap's shared cluster, with pgvector and PostGIS installed. Nothing in them is backed up. Pick one when you launch an app, and the app gets <code>DATABASE_URL</code> and libpq's <code>PG*</code> variables.</p>
+    <form method="post" action="/databases" class="launch">
+      <label>Name <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="40" placeholder="mydb"></label>
+      <label class="check"><input type="checkbox" name="protected" checked> Protected</label>
+      <button type="submit">Make a database</button>
+    </form>
+    <p class="hint">Deleting a protected database leaves its data in Postgres, for an admin to drop. Deleting an unprotected one drops it.</p>
+    <table id="databases">
+      <thead><tr><th></th><th>Name</th><th>In Postgres</th><th>Protected</th><th></th></tr></thead>
+      <tbody>
+      {{range .Databases}}
+        <tr data-name="{{.Name}}">
+          <td><span class="dot {{if .Ready}}ok{{else}}wait{{end}}"></span></td>
+          <td>{{.Name}}</td>
+          <td><code>{{.Postgres}}</code></td>
+          <td>{{if .Protected}}yes{{else}}no{{end}}</td>
+          <td class="actions">
+            <button type="button" class="quiet" data-db="{{.Name}}">Connect</button>
+            {{if .Protected}}<form method="post" action="/databases/{{.Name}}/unprotect"><button type="submit" class="quiet">Unprotect</button></form>{{else}}<form method="post" action="/databases/{{.Name}}/protect"><button type="submit" class="quiet">Protect</button></form>{{end}}
+            <form method="post" action="/databases/{{.Name}}/delete"><button type="submit" class="quiet danger">Delete</button></form>
+          </td>
+        </tr>
+      {{else}}
+        <tr class="empty"><td colspan="5">No databases yet.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card" id="dbbox" hidden>
+    <h2>Connect: <span id="dbname"></span> <button type="button" class="quiet" id="dbclose">Close</button></h2>
+    <p class="hint">From a pod in your sandbox. The URL holds the password: don't paste it anywhere public.</p>
+    <pre id="dburl"></pre>
+    <p class="hint">A psql pod that loads the Secret and finishes after an hour, then a prompt, a file loaded over stdin, and a dump. psql runs through exec, so nothing you type or see lands in Loki.</p>
+    <pre id="dbpsql"></pre>
+  </section>
+{{end}}
