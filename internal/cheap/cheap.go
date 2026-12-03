@@ -17,9 +17,10 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/IanEff/cheap/internal/heap"
+	"github.com/IanEff/cheap/internal/github"
+	"github.com/IanEff/cheap/internal/keep"
+	"github.com/IanEff/cheap/internal/kube"
 	"github.com/IanEff/cheap/internal/login"
-	"github.com/IanEff/cheap/internal/mergebot"
 	"github.com/IanEff/cheap/internal/web"
 )
 
@@ -82,14 +83,16 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	cluster, err := heap.FindCluster()
+	cluster, err := kube.FindCluster()
 	if err != nil {
 		return err
 	}
-	var bot *mergebot.Bot
+	// A nil keep.Bot, never a nil *github.Bot in one: no token, no Keep it.
+	var bot keep.Bot
 	if cfg.GitHubToken != "" {
-		bot = mergebot.New(cfg.GitHubToken, cfg.GitHubRepo)
-		bot.BaseURL = cfg.GitHubAPI
+		b := github.New(cfg.GitHubToken, cfg.GitHubRepo)
+		b.BaseURL = cfg.GitHubAPI
+		bot = b
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,

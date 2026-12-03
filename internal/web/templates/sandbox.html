@@ -1,0 +1,24 @@
+{{/* Before the sandbox is ready: logged out, no sandbox, or kro still making it. */}}
+{{define "welcome"}}
+  <section class="card hero">
+    <h2>Run a container at an HTTPS URL in seconds</h2>
+    <p>Log in with your Recurse Center account. You get your own namespace on Heap, and anything you launch there is yours: you can see it, change it and delete it, and so can <code>kubectl</code>.</p>
+    <a class="button" href="/login">Log in via Recurse</a>
+  </section>
+{{end}}
+
+{{define "sandbox-missing"}}
+  <section class="card hero">
+    <h2>First, your sandbox</h2>
+    <p>Your sandbox is the namespace <code>{{$.Sandbox}}</code>, yours alone, with a modest quota. Nothing in it is in git or backed up. It's for trying things.</p>
+    <form method="post" action="/sandbox"><button type="submit">Make my sandbox</button></form>
+  </section>
+{{end}}
+
+{{define "sandbox-making"}}
+  <section class="card hero">
+    <h2>Making <code>{{$.Sandbox}}</code>…</h2>
+    <p>This takes a second or two.</p>
+    <span id="poll" data-reload="1"></span>
+  </section>
+{{end}}

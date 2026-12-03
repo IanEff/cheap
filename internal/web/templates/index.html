@@ -29,85 +29,13 @@
 {{with .Error}}<p class="banner bad">{{.}}</p>{{end}}
 
 {{if not .User}}
-  <section class="card hero">
-    <h2>Run a container at an HTTPS URL in seconds</h2>
-    <p>Log in with your Recurse Center account. You get your own namespace on Heap, and anything you launch there is yours: you can see it, change it and delete it, and so can <code>kubectl</code>.</p>
-    <a class="button" href="/login">Log in via Recurse</a>
-  </section>
-
-{{else if not .HasSandbox}}
-  <section class="card hero">
-    <h2>First, your sandbox</h2>
-    <p>Your sandbox is the namespace <code>{{.User.Sandbox}}</code>, yours alone, with a modest quota. Nothing in it is in git or backed up. It's for trying things.</p>
-    <form method="post" action="/sandbox"><button type="submit">Make my sandbox</button></form>
-  </section>
-
-{{else if not .SandboxReady}}
-  <section class="card hero">
-    <h2>Making <code>{{.User.Sandbox}}</code>…</h2>
-    <p>This takes a second or two.</p>
-    <span id="poll" data-reload="1"></span>
-  </section>
-
+{{template "welcome" .}}
+{{else if eq .State .Missing}}
+{{template "sandbox-missing" .}}
+{{else if eq .State .Making}}
+{{template "sandbox-making" .}}
 {{else}}
-  <section class="card">
-    <h2>Launch</h2>
-    <form method="post" action="/apps" class="launch">
-      <label>Name <input name="name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="40" placeholder="hello"></label>
-      <label class="wide">Image <input name="image" required placeholder="docker.io/nginxinc/nginx-unprivileged:1.27-alpine"></label>
-      <label>Port <input name="port" inputmode="numeric" placeholder="8080"></label>
-      <label>Host <input name="host" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63" placeholder="name-{{.User.Sandbox}}"></label>
-      <label class="check"><input type="checkbox" name="public" checked> Public URL</label>
-      <button type="submit">Launch</button>
-    </form>
-    <p class="hint">Images must run as a non-root user. The URL is <code>https://&lt;host&gt;.k8s.cluster.recurse.com</code>, reachable from RC's networks.</p>
-  </section>
-
-  <section class="card">
-    <h2>Your apps in <code>{{.User.Sandbox}}</code></h2>
-    <table id="apps">
-      <thead><tr><th></th><th>Name</th><th>URL</th><th>Image</th><th>Status</th><th></th></tr></thead>
-      <tbody>
-      {{range .Apps}}
-        <tr data-name="{{.Name}}">
-          <td><span class="dot {{if .Ready}}ok{{else}}wait{{end}}"></span></td>
-          <td>{{.Name}}</td>
-          <td>{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener">{{.URL}}</a>{{else}}<span class="muted">private</span>{{end}}</td>
-          <td><code>{{.Image}}</code></td>
-          <td class="status">{{if .Ready}}Ready{{else}}{{.Message}}{{end}}</td>
-          <td class="actions">
-            <button type="button" class="quiet" data-logs="{{.Name}}">Logs</button>
-            {{if .Kept}}<a class="quiet" href="{{.Kept}}" target="_blank" rel="noopener">Kept</a>{{else if $.CanKeep}}<form method="post" action="/apps/{{.Name}}/keep"><button type="submit" class="quiet">Keep it</button></form>{{end}}
-            <form method="post" action="/apps/{{.Name}}/delete"><button type="submit" class="quiet danger">Delete</button></form>
-          </td>
-        </tr>
-      {{else}}
-        <tr class="empty"><td colspan="6">Nothing yet. Launch something.</td></tr>
-      {{end}}
-      </tbody>
-    </table>
-    <span id="poll"></span>
-  </section>
-
-  <section class="card" id="logbox" hidden>
-    <h2>Logs: <span id="logname"></span> <button type="button" class="quiet" id="logclose">Close</button></h2>
-    <pre id="logtext"></pre>
-  </section>
-
-  <section class="card">
-    <h2>The same thing with kubectl</h2>
-    <pre>kubectl get heapapps -n {{.User.Sandbox}}
-kubectl apply -n {{.User.Sandbox}} -f - &lt;&lt;'EOF'
-apiVersion: heap.recurse.com/v1alpha1
-kind: HeapApp
-metadata:
-  name: hello
-spec:
-  image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine
-  public: true
-EOF</pre>
-    <p class="hint">Keep it puts an app in heap-k8s as <code>apps/&lt;name&gt;/app.yaml</code>, where Argo CD runs it for good at <code>https://&lt;name&gt;.k8s.cluster.recurse.com</code>. The sandbox copy keeps running until you delete it.</p>
-  </section>
+{{template "apps" .}}
 {{end}}
 </main>
 <footer>

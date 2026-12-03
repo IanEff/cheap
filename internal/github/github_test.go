@@ -1,4 +1,4 @@
-package mergebot_test
+package github_test
 
 import (
 	"encoding/base64"
@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/IanEff/cheap/internal/mergebot"
+	"github.com/IanEff/cheap/internal/github"
 )
 
 // fakeGitHub answers the calls a Keep makes, and records them. It's an
@@ -84,8 +84,8 @@ func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // newBot returns a bot for rc/heap-k8s that talks to f.
-func newBot(f *fakeGitHub) *mergebot.Bot {
-	bot := mergebot.New("tok", "rc/heap-k8s")
+func newBot(f *fakeGitHub) *github.Bot {
+	bot := github.New("tok", "rc/heap-k8s")
 	bot.BaseURL = "https://github.test"
 	bot.HTTPClient = &http.Client{Transport: f}
 	return bot
@@ -105,7 +105,7 @@ func TestPlatformHosts_ReadsTheChartsPlatformFile(t *testing.T) {
 func TestKeep_CommitsTheFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{mergeFail: 1}
-	var pr *mergebot.PR
+	var pr *github.PR
 	var err error
 	synctest.Test(t, func(t *testing.T) {
 		pr, err = newBot(f).Keep(t.Context(), "hello", []byte("owners: []\n"), "t", "b")
@@ -113,7 +113,7 @@ func TestKeep_CommitsTheFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := mergebot.PR{Number: 7, URL: "https://github.com/rc/heap-k8s/pull/7", Merged: true}
+	want := github.PR{Number: 7, URL: "https://github.com/rc/heap-k8s/pull/7", Merged: true}
 	if diff := cmp.Diff(want, *pr); diff != "" {
 		t.Error(diff)
 	}
@@ -129,7 +129,7 @@ func TestKeep_ReturnsErrAppExistsAndWritesNothingWhenTheAppIsInTheRepo(t *testin
 	t.Parallel()
 	f := &fakeGitHub{dirExists: true}
 	_, err := newBot(f).Keep(t.Context(), "hello", nil, "t", "b")
-	if !errors.Is(err, mergebot.ErrAppExists) {
+	if !errors.Is(err, github.ErrAppExists) {
 		t.Fatalf("want ErrAppExists, got %v", err)
 	}
 	if want := []string{"GET /repos/rc/heap-k8s/contents/apps/hello"}; !slices.Equal(want, f.calls) {
@@ -139,7 +139,7 @@ func TestKeep_ReturnsErrAppExistsAndWritesNothingWhenTheAppIsInTheRepo(t *testin
 
 func TestKeep_ReturnsTheOpenPRWithAnErrorWhenGitHubNeverAllowsTheMerge(t *testing.T) {
 	t.Parallel()
-	var pr *mergebot.PR
+	var pr *github.PR
 	var err error
 	synctest.Test(t, func(t *testing.T) {
 		pr, err = newBot(&fakeGitHub{mergeFail: -1}).Keep(t.Context(), "hello", []byte("x"), "t", "b")

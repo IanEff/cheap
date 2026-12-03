@@ -1,8 +1,9 @@
-// Package mergebot opens Keep it pull requests on heap-k8s and merges them,
-// as the bot account whose token it holds. It merges only the pull requests
-// it opened itself, each of which adds one new apps/<name>/app.yaml and
+// Package github is the merge bot: cHeap's one connection that acts as
+// itself rather than as the logged-in person. It reads heap-k8s, and opens
+// Keep it pull requests there and merges them. It merges only the pull
+// requests it opened itself, each of which adds one new apps/<name>/ and
 // nothing else.
-package mergebot
+package github
 
 import (
 	"bytes"

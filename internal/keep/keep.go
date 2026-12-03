@@ -1,76 +1,88 @@
-// Package keep turns a HeapApp in someone's sandbox into
-// apps/<name>/app.yaml in heap-k8s, which charts/rc-app-template renders and
-// Argo CD deploys as app-<name>. Its checks are the chart's own
-// (values.schema.json and templates/ingress.yaml), made before the pull
-// request instead of failing Argo CD's render after it merges.
+// Package keep is Keep it: the move of a sandbox app into heap-k8s, where
+// Argo CD runs it for good as app-<name>. It reads the app with the person's
+// own token, so only its owner can keep it, and commits it with the merge
+// bot's, which is the one thing cHeap does as itself.
 package keep
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"regexp"
-	"slices"
-	"strconv"
-	"strings"
+	"log/slog"
 
-	"github.com/IanEff/cheap/internal/heap"
+	"github.com/IanEff/cheap/internal/apps"
+	"github.com/IanEff/cheap/internal/github"
+	"github.com/IanEff/cheap/internal/kube"
+	"github.com/IanEff/cheap/internal/login"
+	"github.com/IanEff/cheap/internal/sandbox"
 )
 
-var (
-	// A container's name: values.schema.json, containers' propertyNames.
-	// It is also the app's directory, namespace app-<name> and host.
-	validName = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,30}[a-z0-9])?$`)
-	// values.schema.json, a container's image: a registry, a name and a tag
-	// or digest.
-	validImage = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?/[^\s:@]+(:[A-Za-z0-9_.-]+|@sha256:[a-f0-9]{64})$`)
-)
+// Bot is what Keep needs from the merge bot; [github.Bot] is one.
+type Bot interface {
+	PlatformHosts(ctx context.Context) ([]string, error)
+	Keep(ctx context.Context, name string, appYAML []byte, title, body string) (*github.PR, error)
+}
 
-// Problem says why a sandbox app can't be kept as it is, in words for the
-// person keeping it, or "". platformHosts are the names
-// charts/rc-app-template/platform.yaml keeps for the platform.
-func Problem(a heap.App, platformHosts []string) string {
+// Refusal is an error written for the person keeping the app: its text goes
+// on the page as it is.
+type Refusal string
+
+func (r Refusal) Error() string { return string(r) }
+
+// Result is a kept app's pull request.
+type Result struct {
+	PR string
+	// AlreadyKept is true when the app was kept before; PR is that
+	// earlier pull request.
+	AlreadyKept bool
+}
+
+// Keep keeps u's app name: it checks it against heap-k8s's rules, then the
+// bot opens a pull request adding apps/<name>/app.yaml and merges it. Every
+// error is a [Refusal]. When the merge fails, the pull request stays open for
+// someone with write access, and Result names it.
+func Keep(ctx context.Context, c *kube.Client, bot Bot, u login.User, name string) (Result, error) {
+	ns := sandbox.Name(u)
+	a, err := apps.Get(ctx, c, ns, name)
+	if err != nil {
+		return Result{}, Refusal(kube.Message(err))
+	}
+	if a.Kept != "" {
+		return Result{PR: a.Kept, AlreadyKept: true}, nil
+	}
+	hosts, err := bot.PlatformHosts(ctx)
+	if err != nil {
+		slog.Error("keep", "user", u.Username(), "app", a.Name, "err", err)
+		return Result{}, Refusal("Couldn't read heap-k8s: " + err.Error())
+	}
+	if why := apps.Problem(a, hosts); why != "" {
+		return Result{}, Refusal(why)
+	}
+	title, body := pullRequest(u, a)
+	pr, err := bot.Keep(ctx, a.Name, apps.KeptAppYAML(u, a), title, body)
 	switch {
-	case !validName.MatchString(a.Name):
-		return fmt.Sprintf("%q can't be an app's name in heap-k8s: up to 32 lowercase letters, digits and dashes, starting with a letter.", a.Name)
-	case slices.Contains(platformHosts, a.Name):
-		return fmt.Sprintf("%s.k8s.cluster.recurse.com belongs to the platform. Relaunch it under another name to keep it.", a.Name)
-	case !validImage.MatchString(a.Image):
-		return fmt.Sprintf("heap-k8s needs the image's registry and a tag or digest, like docker.io/nginxinc/nginx-unprivileged:1.27-alpine. %q has a part missing.", a.Image)
-	case strings.HasSuffix(a.Image, ":latest"):
-		return "heap-k8s refuses :latest, so that a restart never changes what runs. Pin a tag."
+	case errors.Is(err, github.ErrAppExists):
+		return Result{}, Refusal("heap-k8s already has an app called " + a.Name + ". Relaunch it under another name to keep it.")
+	case pr == nil && err != nil:
+		slog.Error("keep", "user", u.Username(), "app", a.Name, "err", err)
+		return Result{}, Refusal("Couldn't open the pull request: " + err.Error())
 	}
-	return ""
+	if mErr := apps.MarkKept(ctx, c, ns, a.Name, pr.URL); mErr != nil {
+		slog.Error("keep: mark", "user", u.Username(), "app", a.Name, "err", mErr)
+	}
+	if err != nil {
+		slog.Error("keep: merge", "user", u.Username(), "app", a.Name, "pr", pr.URL, "err", err)
+		return Result{PR: pr.URL}, Refusal("Opened " + pr.URL + " but couldn't merge it (" + err.Error() + "). Anyone with write access to heap-k8s can merge it.")
+	}
+	slog.Info("keep", "user", u.Username(), "app", a.Name, "pr", pr.URL)
+	return Result{PR: pr.URL}, nil
 }
 
-// AppYAML is the app.yaml for a kept app: its owner, and its one container
-// with the image, port and access it had in the sandbox. Everything else
-// takes the chart's defaults, listed in apps/_template/app.yaml. Its inputs
-// should have no [Problem].
-func AppYAML(u heap.User, a heap.App) []byte {
-	port := a.Port
-	if port == 0 {
-		port = 8080 // HeapApp's default
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Kept from cHeap by %s (%s), from %s/%s.\n", u.Username(), u.Name, u.Sandbox(), a.Name)
-	b.WriteString("# The other fields, and their defaults, are in apps/_template/app.yaml.\n")
-	b.WriteString("owners:\n")
-	fmt.Fprintf(&b, "  - %s\n", strconv.Quote(u.Username()))
-	b.WriteString("containers:\n")
-	fmt.Fprintf(&b, "  %s:\n", a.Name)
-	fmt.Fprintf(&b, "    image: %s\n", strconv.Quote(a.Image))
-	b.WriteString("    ports:\n")
-	fmt.Fprintf(&b, "      http: %d\n", port)
-	if a.Public {
-		b.WriteString("    access: rc_public_url\n")
-	}
-	return []byte(b.String())
-}
-
-// PullRequest is the title and body of the pull request that keeps a.
-func PullRequest(u heap.User, a heap.App) (title, body string) {
+// pullRequest is the title and body of the pull request that keeps a.
+func pullRequest(u login.User, a apps.App) (title, body string) {
 	title = "feat(apps): keep " + a.Name + " from cHeap"
 	body = fmt.Sprintf("Kept from cHeap by %s (%s), from their sandbox %s.\n\n"+
 		"cHeap opened this pull request and merged it as the merge bot. Argo CD deploys it as `app-%s`, "+
-		"from `charts/rc-app-template`.", u.Username(), u.Name, u.Sandbox(), a.Name)
+		"from `charts/rc-app-template`.", u.Username(), u.Name, sandbox.Name(u), a.Name)
 	return title, body
 }

@@ -1,0 +1,101 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/IanEff/cheap/internal/apps"
+	"github.com/IanEff/cheap/internal/kube"
+	"github.com/IanEff/cheap/internal/sandbox"
+)
+
+func (s *Server) appRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/apps", s.signedIn(s.apiApps))
+	mux.HandleFunc("POST /apps", s.signedIn(s.launch))
+	mux.HandleFunc("POST /apps/{name}/delete", s.signedIn(s.deleteApp))
+	mux.HandleFunc("GET /apps/{name}/logs", s.signedIn(s.logs))
+}
+
+// sandboxAndApps is the sandbox's state and, once it's ready, its apps.
+func (s *Server) sandboxAndApps(ctx context.Context, p person) (sandbox.State, []apps.App, error) {
+	state, err := sandbox.Get(ctx, p.kube, p.user)
+	if err != nil || state != sandbox.Ready {
+		return state, nil, err
+	}
+	list, err := apps.List(ctx, p.kube, p.ns)
+	return state, list, err
+}
+
+// apiApps is what the page polls every three seconds.
+func (s *Server) apiApps(w http.ResponseWriter, r *http.Request, p person) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	state, list, err := s.sandboxAndApps(ctx, p)
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": kube.Message(err)})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"sandbox":      state != sandbox.Missing,
+		"sandboxReady": state == sandbox.Ready,
+		"apps":         list,
+		"canKeep":      s.bot != nil,
+	})
+}
+
+func (s *Server) launch(w http.ResponseWriter, r *http.Request, p person) {
+	req := apps.Request{
+		Name:   strings.TrimSpace(r.FormValue("name")),
+		Image:  strings.TrimSpace(r.FormValue("image")),
+		Public: r.FormValue("public") == "on",
+		Host:   strings.TrimSpace(r.FormValue("host")),
+	}
+	if port := strings.TrimSpace(r.FormValue("port")); port != "" {
+		n, err := strconv.ParseInt(port, 10, 64)
+		if err != nil {
+			back(w, r, "err", "Port must be a number.")
+			return
+		}
+		req.Port = n
+	}
+	if req.Name == "" || req.Image == "" {
+		back(w, r, "err", "An app needs a name and an image.")
+		return
+	}
+	if err := apps.Launch(r.Context(), p.kube, p.ns, req); err != nil {
+		back(w, r, "err", kube.Message(err))
+		return
+	}
+	slog.Info("launch", "user", p.user.Username(), "app", req.Name, "image", req.Image)
+	back(w, r, "msg", "Launching "+req.Name+".")
+}
+
+func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, p person) {
+	name := r.PathValue("name")
+	if err := apps.Delete(r.Context(), p.kube, p.ns, name); err != nil {
+		back(w, r, "err", kube.Message(err))
+		return
+	}
+	slog.Info("delete", "user", p.user.Username(), "app", name)
+	back(w, r, "msg", "Deleted "+name+".")
+}
+
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, p person) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	text, err := apps.Logs(ctx, p.kube, p.ns, r.PathValue("name"), 200)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		text = kube.Message(err)
+	}
+	// text/plain with nosniff: the browser never renders it as HTML.
+	_, _ = w.Write([]byte(text)) //nolint:gosec // see above
+}

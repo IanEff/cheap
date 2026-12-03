@@ -19,8 +19,6 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
-
-	"github.com/IanEff/cheap/internal/heap"
 )
 
 const (
@@ -33,12 +31,22 @@ const (
 	rcIssuer = "https://www.recurse.com"
 )
 
+// User is a Recurser, known by their RC id.
+type User struct {
+	RCID string
+	Name string
+}
+
+// Username is the Kubernetes username Heap's API server gives u: what
+// `kubectl auth whoami` prints, and what heap-k8s's owners lists name.
+func (u User) Username() string { return "rc:" + u.RCID }
+
 // Session is one login. Its tokens are the ones batchmate.id issued to cHeap
 // for this person; cHeap shows the id token to the API server on every call,
 // as kubectl does, and refreshes it before it expires. None of it leaves the
 // server: the browser holds only the session's random id.
 type Session struct {
-	user    heap.User
+	user    User
 	expires time.Time
 
 	mu      sync.Mutex // guards the token fields
@@ -54,9 +62,6 @@ type pendingLogin struct {
 	nonce    string
 	expires  time.Time
 }
-
-// User is who the session belongs to.
-func (s *Session) User() heap.User { return s.user }
 
 // Config is what a [Login] needs: batchmate.id's issuer, cHeap's client, and
 // URL, where browsers reach cHeap. The redirect is URL plus /callback.
@@ -195,14 +200,14 @@ func (l *Login) finishLogin(r *http.Request) (*Session, error) {
 
 // verifyIDToken checks the id token in a token response and reads who it's
 // for. Only recurse.com logins with a numeric RC id get through.
-func (l *Login) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *oidc.IDToken, heap.User, error) {
+func (l *Login) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *oidc.IDToken, User, error) {
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok || raw == "" {
-		return "", nil, heap.User{}, errors.New("no id_token in the token response")
+		return "", nil, User{}, errors.New("no id_token in the token response")
 	}
 	idt, err := l.verifier.Verify(ctx, raw)
 	if err != nil {
-		return "", nil, heap.User{}, fmt.Errorf("id token: %w", err)
+		return "", nil, User{}, fmt.Errorf("id token: %w", err)
 	}
 	var claims struct {
 		Name       string `json:"name"`
@@ -210,26 +215,42 @@ func (l *Login) verifyIDToken(ctx context.Context, tok *oauth2.Token) (string, *
 		IDPSubject string `json:"idp_subject"`
 	}
 	if err := idt.Claims(&claims); err != nil {
-		return "", nil, heap.User{}, fmt.Errorf("id token claims: %w", err)
+		return "", nil, User{}, fmt.Errorf("id token claims: %w", err)
 	}
 	if claims.IDPIssuer != rcIssuer || claims.IDPSubject == "" {
-		return "", nil, heap.User{}, fmt.Errorf("not a recurse.com login (idp_issuer %q)", claims.IDPIssuer)
+		return "", nil, User{}, fmt.Errorf("not a recurse.com login (idp_issuer %q)", claims.IDPIssuer)
 	}
 	for _, r := range claims.IDPSubject {
 		if r < '0' || r > '9' {
-			return "", nil, heap.User{}, fmt.Errorf("RC id %q isn't a number", claims.IDPSubject)
+			return "", nil, User{}, fmt.Errorf("RC id %q isn't a number", claims.IDPSubject)
 		}
 	}
-	return raw, idt, heap.User{RCID: claims.IDPSubject, Name: claims.Name}, nil
+	return raw, idt, User{RCID: claims.IDPSubject, Name: claims.Name}, nil
 }
+
+// ErrNotLoggedIn means this browser has no session.
+var ErrNotLoggedIn = errors.New("not logged in")
 
 // ErrLoginAgain means the session's token has run out and can't be
 // refreshed; the person has to log in again.
 var ErrLoginAgain = errors.New("your login has expired; log in again")
 
-// Token returns an id token for s that's good for at least two more minutes,
+// Who is the person logged in on this browser, and an id token of theirs
+// that's good for at least two more minutes. It returns [ErrNotLoggedIn] when
+// there's no session, and [ErrLoginAgain] when its token has run out and
+// can't be refreshed.
+func (l *Login) Who(r *http.Request) (User, string, error) {
+	s := l.current(r)
+	if s == nil {
+		return User{}, "", ErrNotLoggedIn
+	}
+	tok, err := l.token(r.Context(), s)
+	return s.user, tok, err
+}
+
+// token returns an id token for s that's good for at least two more minutes,
 // refreshing it if need be.
-func (l *Login) Token(ctx context.Context, s *Session) (string, error) {
+func (l *Login) token(ctx context.Context, s *Session) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Until(s.idExp) > 2*time.Minute {
@@ -256,8 +277,8 @@ func (l *Login) Token(ctx context.Context, s *Session) (string, error) {
 	return s.idToken, nil
 }
 
-// Current returns the live session for this browser, or nil.
-func (l *Login) Current(r *http.Request) *Session {
+// current returns the live session for this browser, or nil.
+func (l *Login) current(r *http.Request) *Session {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return nil

@@ -59,21 +59,24 @@ The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively.
 
 `make ci` is the bar: gofmt, `go vet`, golangci-lint, the tests under `-race`, and a build. `make vulncheck` runs govulncheck on its own. GitHub Actions runs the same steps on every pull request.
 
-`cmd/cheap` is a shim. Everything else is a package under `internal/`, one concern each:
+`cmd/cheap` is a shim. Everything else is a package under `internal/`, in three layers. Connections each talk to one outside system and know nothing of cHeap's features. Features are what a Recurser does, as plain Go, with no HTTP. `web` turns requests into feature calls.
 
-| Package | What it owns | Never |
-|---|---|---|
-| `cmd/cheap` | `-version`, the environment, signals, the exit code | Anything worth testing |
-| `internal/cheap` | `Config` from the environment; `Run` wires the other packages together and serves | Calls the cluster or GitHub itself |
-| `internal/login` | The batchmate.id login with PKCE, and sessions and token refresh, in memory | Knows what a HeapApp is |
-| `internal/heap` | The API server as one person: their sandbox, HeapApps and logs | Holds a credential of its own |
-| `internal/keep` | A kept app's `app.yaml`, and the chart's rules checked before the pull request | Touches the network |
-| `internal/mergebot` | GitHub: reads `platform.yaml`, opens the Keep it pull request and merges it | Merges a pull request it didn't open |
-| `internal/web` | Routes, handlers, `templates/` and `static/`, both embedded | Reaches the cluster except through `heap.Client` |
+| Layer | Package | What it owns | Never |
+|---|---|---|---|
+| Wiring | `internal/cheap` | `Config` from the environment; `Run` builds the connections and serves | Has logic of its own |
+| Connection | `internal/login` | The batchmate.id login with PKCE; sessions and token refresh, in memory; `User` | Knows what a sandbox is |
+| Connection | `internal/kube` | The API server as one person: `Cluster.As(token)` | Holds a credential of its own, or names a Heap kind |
+| Connection | `internal/github` | The merge bot: reads heap-k8s, opens and merges the Keep it pull request | Merges a pull request it didn't open |
+| Feature | `internal/sandbox` | The HeapSandbox: its name, its state, making it | |
+| Feature | `internal/apps` | Launch, list, delete, logs; a kept app's `app.yaml` | |
+| Feature | `internal/keep` | Keep it, from the sandbox to heap-k8s: the only feature that uses the bot | |
+| HTTP | `internal/web` | Routes, one handlers file and one template per feature, `static/` | Reaches the cluster except through a feature |
 
-The shape is John Arundel's, from *The Power of Go: Tools*: `main` does as little as possible, and a client takes its base URL and `*http.Client` as fields so a test can hand it a fake. Tests sit in external `_test` packages, so they see only what a caller sees, and their names are sentences, after *The Power of Go: Tests* (`TestKeep_ReturnsErrAppExistsAndWritesNothingWhenTheAppIsInTheRepo`). The fake GitHub in `internal/mergebot` is an `http.RoundTripper`, so the merge retries run on `testing/synctest`'s clock and the whole suite takes about a second.
+A new feature is a package beside `apps`, a handlers file and a template in `web`, and one line in `web.Handler`.
 
-`internal/login`, `internal/heap` and `internal/web` have no tests yet.
+The shape is John Arundel's, from *The Power of Go: Tools*: `main` does as little as possible, and a client takes its base URL and `*http.Client` as fields so a test can hand it a fake. Tests sit in external `_test` packages, so they see only what a caller sees, and their names are sentences, after *The Power of Go: Tests* (`TestKeep_RefusesAnAppTheChartWouldRefuseWithoutCommittingAnything`). Features are tested against client-go's fake clients, built by `internal/kube/kubefake`; `web` against a fake login and cluster. The fake GitHub in `internal/github` is an `http.RoundTripper`, so the merge retries run on `testing/synctest`'s clock.
+
+`internal/login` has no tests yet.
 
 ## Feedback
 

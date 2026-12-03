@@ -9,7 +9,7 @@ make run          # reads .env, then go run ./cmd/cheap
 make ci           # fmt-check, vet, lint, test (-race), build
 make vulncheck    # govulncheck, separate from ci
 make image TAG=x  # both platforms to ghcr.io/ianeff/cheap
-go test ./internal/keep -run TestProblem
+go test ./internal/apps -run TestProblem
 ```
 
 ## Definition of done
@@ -19,11 +19,12 @@ go test ./internal/keep -run TestProblem
 
 ## cHeap's rules
 
-- cHeap holds no cluster credential. Every Kubernetes call goes through `heap.Client`, made by `Cluster.As` with the logged-in person's own id token. Never mount a ServiceAccount token or add impersonation.
-- `cmd/cheap` stays a shim. Behaviour goes in a package under `internal/`, tested from a `_test` package.
-- A client of anything outside (GitHub, a registry, Prometheus) takes its base URL and `*http.Client` as fields, as `mergebot.Bot` does, so a test hands it a fake.
+- cHeap holds no cluster credential. Every Kubernetes call goes through a `kube.Client`, made by `Cluster.As` with the logged-in person's own id token. Never mount a ServiceAccount token or add impersonation. The merge bot (`internal/github`) is the one thing that acts as cHeap.
+- Three layers: connections (`login`, `kube`, `github`) know no features; features (`sandbox`, `apps`, `keep`, …) have no HTTP; `web` calls features and never `kube` directly. A new feature is a new package plus a handlers file and template in `web`.
+- `cmd/cheap` stays a shim. Behaviour goes in a package under `internal/`, tested from a `_test` package. Features are tested against `internal/kube/kubefake`.
+- A client of anything outside (GitHub, a registry, Prometheus) takes its base URL and `*http.Client` as fields, as `github.Bot` does, so a test hands it a fake.
 - Test names are sentences: `TestThing_DoesWhatUnderWhichCondition`.
-- Messages written for a person (`keep.Problem`, the page's banners) are strings, not errors.
+- Messages written for a person are strings (`apps.Problem`) or a `keep.Refusal`, never `errors.New` text.
 - The repo is public. Before every push, check that nothing from `.env` is in `git ls-files`.
 
 ## Go house rules
