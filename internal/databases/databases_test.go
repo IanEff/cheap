@@ -116,10 +116,16 @@ func TestURL_ReadsDatabaseURLFromTheSecret(t *testing.T) {
 	}
 }
 
-func TestPsql_LoadsTheSecretWithoutNamingThePassword(t *testing.T) {
+func TestPsql_LoadsTheSecretAndRunsPsqlThroughExecSoNothingReachesLoki(t *testing.T) {
 	t.Parallel()
 	got := databases.Psql("u-7776", "mydb")
-	if !strings.Contains(got, `"secretRef":{"name":"mydb-creds"}`) || !strings.Contains(got, "-n u-7776") {
-		t.Errorf("want a pod in u-7776 loading mydb-creds, got:\n%s", got)
+	for _, want := range []string{
+		`"secretRef": {"name": "mydb-creds"}`,
+		`"command": ["sleep", "3600"]`,
+		"kubectl -n u-7776 exec -it psql -- psql",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
 	}
 }

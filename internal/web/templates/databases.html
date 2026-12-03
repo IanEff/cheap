@@ -35,7 +35,7 @@
     <h2>Connect: <span id="dbname"></span> <button type="button" class="quiet" id="dbclose">Close</button></h2>
     <p class="hint">From a pod in your sandbox. The URL holds the password: don't paste it anywhere public.</p>
     <pre id="dburl"></pre>
-    <p class="hint">A psql prompt from your laptop, with kubectl. The password stays in the Secret.</p>
+    <p class="hint">A psql pod that loads the Secret and finishes after an hour, then a prompt, a file loaded over stdin, and a dump. psql runs through exec, so nothing you type or see lands in Loki.</p>
     <pre id="dbpsql"></pre>
   </section>
 {{end}}

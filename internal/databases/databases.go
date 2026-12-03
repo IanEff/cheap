@@ -162,12 +162,18 @@ func URL(ctx context.Context, c *kube.Client, ns, name string) (string, error) {
 	return string(u), nil
 }
 
-// Psql is docs/postgres.md's command for a psql prompt on the database: a
-// postgres:18 pod in ns with the database's Secret in its environment,
-// deleted when psql exits. The password never appears in the pod's spec,
-// which everyone can read.
+// Psql is how to reach the database with psql from a laptop: a postgres:18
+// pod in ns that loads the database's Secret and sleeps for an hour, then
+// psql through kubectl exec. The password never appears in the pod's spec,
+// which everyone can read, and an exec session isn't the container's output,
+// so nothing typed or printed lands in Loki. (heap-k8s's docs/postgres.md
+// still runs psql as the pod's own process, which does.)
 func Psql(ns, name string) string {
-	return fmt.Sprintf(`kubectl -n %s run psql --rm -it --restart=Never --image=postgres:18 \
-  --overrides='{"spec":{"containers":[{"name":"psql","image":"postgres:18","envFrom":[{"secretRef":{"name":%q}}]}]}}' \
-  -- psql`, ns, SecretName(name))
+	return fmt.Sprintf(`kubectl -n %[1]s run psql --restart=Never --image=postgres:18 --overrides='
+{"spec": {"containers": [{"name": "psql", "image": "postgres:18", "command": ["sleep", "3600"],
+  "envFrom": [{"secretRef": {"name": %[2]q}}]}]}}'
+kubectl -n %[1]s wait --for=condition=Ready pod/psql
+kubectl -n %[1]s exec -it psql -- psql
+kubectl -n %[1]s exec -i psql -- psql < schema.sql
+kubectl -n %[1]s exec psql -- pg_dump --no-owner > backup.sql`, ns, SecretName(name))
 }
