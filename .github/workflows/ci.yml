@@ -9,34 +9,45 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run; main's runs all finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+
       - name: fmt-check
-        run: make fmt-check
+        run: task fmt-check
 
       - name: vet
-        run: make vet
+        run: task vet
 
+      # The release binary must be built with Go at least as new as go.mod's:
+      # v2.15.0 is built with 1.27. Keep this in step with what task lint runs.
       - name: lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
 
       - name: vulncheck
-        run: make vulncheck
+        run: task vulncheck
 
-      - name: test
-        run: make test
+      - name: race
+        run: task race
 
       - name: build
-        run: make build
+        run: task build

@@ -1,0 +1,145 @@
+version: "3"
+
+vars:
+  PROJECT: cheap
+  IMAGE: '{{.IMAGE | default "ghcr.io/ianeff/cheap"}}'
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  # Short, because heap-k8s pins cHeap as ghcr.io/ianeff/cheap:<short sha>@<digest>.
+  COMMIT:
+    sh: git rev-parse --short HEAD 2>/dev/null || echo none
+  # The commit's own time, not the clock's: two builds of one commit make the
+  # same binary, and so the same image digest.
+  DATE:
+    sh: git show -s --format=%cd --date=format:'%Y-%m-%dT%H:%M:%SZ' HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ
+  LDFLAGS: "-s -w -X main.version={{.VERSION}} -X main.commit={{.COMMIT}} -X main.date={{.DATE}}"
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.10.0
+  # heap-k8s's charts/rc-app-template, for test:chart and run. heap-k8s is
+  # private and this repo is public, so the chart is never copied in here.
+  CHART_DIR: '{{.CHART_DIR | default "../heap-k8s/charts/rc-app-template"}}'
+
+tasks:
+  default:
+    desc: Alias for ci
+    cmds:
+      - task: ci
+
+  ci:
+    desc: Everything CI runs — fmt-check, vet, lint, vulncheck, race, build
+    cmds:
+      - task: fmt-check
+      - task: vet
+      - task: lint
+      - task: vulncheck
+      - task: race
+      - task: build
+
+  fmt:
+    desc: gofmt the tree
+    cmds:
+      - go fmt ./...
+
+  fmt-check:
+    desc: Fail if any file is not gofmt-clean
+    cmds:
+      - |
+        out=$(gofmt -l .)
+        if [ -n "$out" ]; then
+          echo "unformatted files:"
+          echo "$out"
+          echo "run: task fmt"
+          exit 1
+        fi
+
+  vet:
+    desc: go vet ./...
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: golangci-lint run (CI pins v2.15.0)
+    cmds:
+      - golangci-lint run
+
+  vulncheck:
+    desc: govulncheck over the code and its dependencies
+    cmds:
+      - go run {{.GOVULNCHECK}} ./...
+
+  test:
+    desc: go test -shuffle=on ./...
+    cmds:
+      - go test -shuffle=on ./...
+
+  race:
+    desc: go test -race -shuffle=on ./...
+    cmds:
+      - go test -race -shuffle=on ./...
+
+  test:chart:
+    desc: "Render heap-k8s's real chart, not the stand-in: task test:chart [CHART_DIR=…]"
+    cmds:
+      - CHEAP_CHART_DIR={{.CHART_DIR}} go test -count=1 -run TestFromDir ./internal/appchart
+
+  coverage:
+    desc: Coverage profile and total
+    cmds:
+      - go test -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out | tail -1
+
+  build:
+    desc: Build bin/cheap with the version stamped in
+    cmds:
+      - go build -trimpath -ldflags "{{.LDFLAGS}}" -o bin/{{.PROJECT}} ./cmd/{{.PROJECT}}
+
+  run:
+    desc: "Run cHeap locally with .env (gitignored): task run [CHART_DIR=…]"
+    dotenv: [.env]
+    preconditions:
+      - sh: test -f .env
+        msg: "no .env: cp .env.example .env and fill it in"
+    cmds:
+      - CHEAP_CHART_DIR={{.CHART_DIR}} go run ./cmd/{{.PROJECT}}
+
+  # image pushes IMAGE:COMMIT for linux/amd64 and linux/arm64, with an SBOM
+  # and provenance, and prints the pin for heap-k8s's
+  # platform/cheap/manifests/cheap.yaml. The tag names a commit, so a dirty
+  # tree is refused: the image must be that commit. Needs `docker login
+  # ghcr.io` and a buildx builder with the docker-container driver (the
+  # default docker driver can't push multi-platform images or attestations).
+  image:
+    desc: Build and push the multi-arch image, then print its heap-k8s pin
+    preconditions:
+      - sh: git diff --quiet HEAD
+        msg: "uncommitted changes: commit first, so the image is {{.COMMIT}}"
+    cmds:
+      - mkdir -p bin
+      - >-
+        docker buildx build
+        --platform linux/amd64,linux/arm64
+        --sbom=true --provenance=true
+        --build-arg VERSION={{.VERSION}} --build-arg COMMIT={{.COMMIT}} --build-arg DATE={{.DATE}}
+        --annotation index:org.opencontainers.image.source=https://github.com/IanEff/cheap
+        --annotation index:org.opencontainers.image.licenses=MIT
+        -t {{.IMAGE}}:{{.COMMIT}}
+        --metadata-file bin/image.json
+        --push .
+      - task: pin
+
+  pin:
+    desc: The image line for heap-k8s, from the last task image
+    preconditions:
+      - sh: test -f bin/image.json
+        msg: "no bin/image.json: run task image first"
+    cmds:
+      - echo "$(jq -r '."image.name"' bin/image.json)@$(jq -r '."containerimage.digest"' bin/image.json)"
+
+  tidy:
+    desc: go mod tidy
+    cmds:
+      - go mod tidy
+
+  clean:
+    desc: Remove bin/ and coverage output
+    cmds:
+      - rm -rf bin/ coverage.out

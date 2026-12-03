@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Cross-compiles on the build machine, so an arm64 laptop builds Heap's amd64
-# image without emulation. `make image TAG=<tag>` runs the buildx line with
+# image without emulation. `task image` runs the buildx line with
 # the version stamped in.
 #
 # The LABELs below land in each platform's image. GHCR links a multi-arch

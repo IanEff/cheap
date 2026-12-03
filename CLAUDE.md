@@ -5,17 +5,17 @@ Long-running service: the launch page for Heap, RC's community Kubernetes cluste
 ## Commands
 
 ```sh
-make run          # reads .env, then go run ./cmd/cheap
-make ci           # fmt-check, vet, lint, test (-race), build
-make vulncheck    # govulncheck, separate from ci
-make image TAG=x  # both platforms to ghcr.io/ianeff/cheap
+task              # = task ci: fmt-check, vet, lint, vulncheck, race, build
+task run          # reads .env; renders with CHART_DIR (default ../heap-k8s/charts/rc-app-template)
+task test:chart   # the real chart, not the stand-in
+task image        # both platforms to ghcr.io/ianeff/cheap:<short sha>, then the heap-k8s pin
+task --list       # the rest
 go test ./internal/apps -run TestProblem
 ```
 
 ## Definition of done
 
-- `make ci` is green.
-- `make vulncheck` is clean.
+- `task ci` is green. CI (`.github/workflows/ci.yml`) runs the same tasks.
 
 ## cHeap's rules
 

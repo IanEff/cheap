@@ -61,14 +61,14 @@ In the cluster it finds the API server from `KUBERNETES_SERVICE_HOST` and trusts
 
 ```sh
 cp .env.example .env   # fill in the secret and KUBECONFIG
-make run
+task run   # CHART_DIR=<dir> if heap-k8s isn't checked out beside cHeap
 ```
 
-The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively. `make image TAG=<tag>` builds both platforms with the version stamped in and pushes them to `ghcr.io/ianeff/cheap`.
+The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively. Every merge to `main` builds both platforms in GitHub Actions (`.github/workflows/image.yml`), pushes `ghcr.io/ianeff/cheap:<short sha>`, and puts the line for heap-k8s's `platform/cheap/manifests/cheap.yaml` in the run's summary. `task image` does the same from a laptop and prints that line. Deploying is a heap-k8s pull request that changes it.
 
 ## Working on it
 
-`make ci` is the bar: gofmt, `go vet`, golangci-lint, the tests under `-race`, and a build. `make vulncheck` runs govulncheck on its own. GitHub Actions runs the same steps on every pull request.
+`task ci` (or just `task`) is the bar: gofmt, `go vet`, golangci-lint, govulncheck, the tests under `-race` in shuffled order, and a build. GitHub Actions runs the same tasks on every pull request. `task --list` has the rest.
 
 `cmd/cheap` is a shim. Everything else is a package under `internal/`, in three layers. Connections each talk to one outside system and know nothing of cHeap's features. Features are what a Recurser does, as plain Go, with no HTTP. `web` turns requests into feature calls.
 
