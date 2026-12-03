@@ -18,7 +18,10 @@ An earlier version impersonated each user instead. Kubernetes can't limit a Serv
 | Logs | The last 200 lines of the app's newest pod |
 | app.yaml | Read the ConfigMap |
 | Delete | Delete the ConfigMap; the garbage collector removes what it owns |
-| Keep it | Read the ConfigMap, then mark it kept. The pull request is the merge bot's, not yours: see below |
+| Keep it | Read the ConfigMap and the Databases the app uses, then mark it kept. The pull request is the merge bot's, not yours: see below |
+| Make a database | Create a db-operator `Database` in `u-<your RC id>`, as heap-k8s's `docs/postgres.md` describes it |
+| Connect | Read `DATABASE_URL` from the database's Secret, `<name>-creds`, shown only when you ask |
+| Protect, Unprotect, Delete | Patch or delete the `Database`. Deleting a protected one leaves its data in Postgres |
 
 An app is an `app.yaml`, the same file heap-k8s's `apps/<name>/` holds. cHeap renders it with heap-k8s's own `charts/rc-app-template`, so the chart's schema and checks decide what a sandbox app may be, exactly as they do for a kept one: a pinned image with its registry, never `:latest`, and none of the platform's hosts. Of what the chart renders, cHeap creates only Deployments, Services, Ingresses and volume claims. The rest (quota, default limits, network policy, owners) the HeapSandbox already has. The app is at `https://<name>-u-<your RC id>.k8s.cluster.recurse.com`, or at the host you gave it.
 
@@ -26,7 +29,9 @@ heap-k8s is private and cHeap is public, so cHeap never carries a copy of the ch
 
 HeapSandbox is a kro kind defined in heap-k8s's `platform/heapapp`. cHeap no longer makes HeapApps. One made by an older cHeap keeps running, and cHeap doesn't list it; `kubectl delete heapapp` removes it.
 
-Keep it makes a sandbox app permanent. cHeap renders the app's `app.yaml` as Argo CD will, as `apps/<name>` in `app-<name>`, and stops there if the chart refuses it. Otherwise the merge bot commits the same file to heap-k8s, opens a pull request and merges it, using `CHEAP_GITHUB_TOKEN`. Argo CD deploys it as `app-<name>` at `https://<name>.k8s.cluster.recurse.com`. cHeap refuses a name heap-k8s already has, and merges only the pull requests it opened. The sandbox copy keeps running until you delete it.
+A database is a db-operator `Database` in Heap's shared Postgres cluster, made from one definition (`databases.Manifest`): the `community` instance, cloned from `heap_template` for pgvector and PostGIS, with `DATABASE_URL` and libpq's `PG*` variables in its Secret. Pick one on the launch form and the app's `app.yaml` loads that Secret.
+
+Keep it makes a sandbox app permanent. cHeap renders the app's `app.yaml` as Argo CD will, as `apps/<name>` in `app-<name>`, and stops there if the chart refuses it. Otherwise the merge bot commits the same file to heap-k8s, with a `database-<db>.yaml` beside it for each database the app loads, opens a pull request and merges it, using `CHEAP_GITHUB_TOKEN`. A kept database is new, empty and protected: nothing is copied from the sandbox's. Argo CD deploys it as `app-<name>` at `https://<name>.k8s.cluster.recurse.com`. cHeap refuses a name heap-k8s already has, and merges only the pull requests it opened. The sandbox copy keeps running until you delete it.
 
 ## Login
 
@@ -76,7 +81,8 @@ The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively.
 | Connection | `internal/appchart` | heap-k8s's `charts/rc-app-template`: loading it from heap-k8s or a directory, rendering an `app.yaml` with it | Ships a copy of the chart |
 | Feature | `internal/sandbox` | The HeapSandbox: its name, its state, making it | |
 | Feature | `internal/apps` | An app as an `app.yaml` in a ConfigMap: launch, list, delete, logs | Creates anything the HeapSandbox already has |
-| Feature | `internal/keep` | Keep it, from the sandbox to heap-k8s: the only feature that uses the bot | |
+| Feature | `internal/databases` | Postgres: a db-operator `Database`, its state, its Secret | Copies data anywhere |
+| Feature | `internal/keep` | Keep it, from the sandbox to heap-k8s: gathers each feature's files and has the bot commit them | Creates anything in the cluster |
 | HTTP | `internal/web` | Routes, one handlers file and one template per feature, `static/` | Reaches the cluster except through a feature |
 
 A new feature is a package beside `apps`, a handlers file and a template in `web`, and one line in `web.Handler`.

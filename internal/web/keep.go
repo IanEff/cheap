@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/IanEff/cheap/internal/keep"
@@ -37,7 +38,11 @@ func (s *Server) keep(w http.ResponseWriter, r *http.Request, p person) {
 	case res.AlreadyKept:
 		back(w, r, "msg", name+" is already kept: "+res.PR)
 	default:
-		back(w, r, "msg", fmt.Sprintf("Kept %s: %s is merged. Argo CD deploys app-%s within a minute or so, at https://%s.k8s.cluster.recurse.com.",
-			name, res.PR, name, name))
+		msg := fmt.Sprintf("Kept %s: %s is merged. Argo CD deploys app-%s within a minute or so, at https://%s.k8s.cluster.recurse.com.",
+			name, res.PR, name, name)
+		if len(res.Databases) > 0 {
+			msg += " It gets a new, empty database for each of yours it uses (" + strings.Join(res.Databases, ", ") + "); nothing is copied from the sandbox's."
+		}
+		back(w, r, "msg", msg)
 	}
 }

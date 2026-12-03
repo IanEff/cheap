@@ -20,7 +20,9 @@ go test ./internal/apps -run TestProblem
 ## cHeap's rules
 
 - cHeap holds no cluster credential. Every Kubernetes call goes through a `kube.Client`, made by `Cluster.As` with the logged-in person's own id token. Never mount a ServiceAccount token or add impersonation. The merge bot (`internal/github`) is the one thing that acts as cHeap.
-- Three layers: connections (`login`, `kube`, `github`) know no features; features (`sandbox`, `apps`, `keep`, …) have no HTTP; `web` calls features and never `kube` directly. A new feature is a new package plus a handlers file and template in `web`.
+- Three layers: connections (`login`, `kube`, `github`) know no features; features (`sandbox`, `apps`, `databases`, `keep`, …) have no HTTP; `web` calls features and never `kube` directly. A new feature is a new package plus a handlers file and template in `web`.
+- A feature's thing has one definition that can go two places: created in the sandbox with the person's token, or committed beside `app.yaml` by `keep` with the bot's (`databases.Manifest` is the pattern). A feature that should survive Keep it gives `keep` its file.
+- heap-k8s is private and this repo is public: never copy anything from heap-k8s into it. Tests use `internal/appchart/appcharttest`'s stand-in chart.
 - `cmd/cheap` stays a shim. Behaviour goes in a package under `internal/`, tested from a `_test` package. Features are tested against `internal/kube/kubefake`.
 - A client of anything outside (GitHub, a registry, Prometheus) takes its base URL and `*http.Client` as fields, as `github.Bot` does, so a test hands it a fake.
 - Test names are sentences: `TestThing_DoesWhatUnderWhichCondition`.

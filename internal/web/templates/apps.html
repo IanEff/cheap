@@ -7,6 +7,7 @@
       <label class="wide">Image <input name="image" required placeholder="docker.io/nginxinc/nginx-unprivileged:1.27-alpine"></label>
       <label>Port <input name="port" inputmode="numeric" placeholder="8080"></label>
       <label>Host <input name="host" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="63" placeholder="name-{{$.Sandbox}}"></label>
+      <label>Database <select name="database"><option value="">None</option>{{range .Databases}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select></label>
       <label class="check"><input type="checkbox" name="public" checked> Public URL</label>
       <button type="submit">Launch</button>
     </form>
@@ -44,6 +45,8 @@
     <h2>Logs: <span id="logname"></span> <button type="button" class="quiet" id="logclose">Close</button></h2>
     <pre id="logtext"></pre>
   </section>
+
+  {{template "databases" .}}
 
   <section class="card">
     <h2>What an app is</h2>

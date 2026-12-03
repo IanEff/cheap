@@ -1,8 +1,8 @@
 // Package github is the merge bot: cHeap's one connection that acts as
 // itself rather than as the logged-in person. It reads heap-k8s, and opens
 // Keep it pull requests there and merges them. It merges only the pull
-// requests it opened itself, each of which adds one new apps/<name>/ and
-// nothing else.
+// requests it opened itself, each of which adds one new apps/<name>/
+// directory and nothing else.
 package github
 
 import (
@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -181,11 +183,12 @@ type PR struct {
 	Merged bool   `json:"-"`
 }
 
-// Keep adds apps/<name>/app.yaml on a new branch, opens a pull request for it
-// and merges it. If apps/<name> exists it returns [ErrAppExists] and changes
-// nothing. If the merge fails, the pull request stays open for a person to
-// merge, and Keep returns it with the error.
-func (b *Bot) Keep(ctx context.Context, name string, appYAML []byte, title, body string) (*PR, error) {
+// Keep adds files to a new directory apps/<name>/ on a new branch, by name
+// within the directory, opens a pull request for it and merges it. If
+// apps/<name> exists it returns [ErrAppExists] and changes nothing. If the
+// merge fails, the pull request stays open for a person to merge, and Keep
+// returns it with the error.
+func (b *Bot) Keep(ctx context.Context, name string, files map[string][]byte, title, body string) (*PR, error) {
 	dir := "apps/" + name
 	switch err := b.call(ctx, http.MethodGet, b.repoPath("/contents/"+dir+"?ref="+url.QueryEscape(b.Branch)), nil, nil); {
 	case err == nil:
@@ -209,14 +212,17 @@ func (b *Bot) Keep(ctx context.Context, name string, appYAML []byte, title, body
 		map[string]string{"ref": "refs/heads/" + branch, "sha": ref.Object.SHA}, nil); err != nil {
 		return nil, err
 	}
-	// Without a sha, GitHub refuses to overwrite: a file that appeared since
-	// the check above isn't clobbered.
-	if err := b.call(ctx, http.MethodPut, b.repoPath("/contents/"+dir+"/app.yaml"), map[string]string{
-		"message": title,
-		"content": base64.StdEncoding.EncodeToString(appYAML),
-		"branch":  branch,
-	}, nil); err != nil {
-		return nil, err
+	// One commit per file; the merge squashes them. Without a sha, GitHub
+	// refuses to overwrite: a file that appeared since the check above isn't
+	// clobbered.
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if err := b.call(ctx, http.MethodPut, b.repoPath("/contents/"+dir+"/"+file), map[string]string{
+			"message": title,
+			"content": base64.StdEncoding.EncodeToString(files[file]),
+			"branch":  branch,
+		}, nil); err != nil {
+			return nil, err
+		}
 	}
 	pr := &PR{}
 	if err := b.call(ctx, http.MethodPost, b.repoPath("/pulls"), map[string]string{

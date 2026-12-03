@@ -24,8 +24,8 @@ type fakeGitHub struct {
 	mu        sync.Mutex
 	calls     []string
 	dirExists bool
-	mergeFail int // 405s before the merge succeeds; -1 always fails
-	file      []byte
+	mergeFail int               // 405s before the merge succeeds; -1 always fails
+	files     map[string]string // committed, by name in apps/hello/
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -60,10 +60,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
 	case r.Method == "POST" && p == "/git/refs":
 		w.WriteHeader(http.StatusCreated)
-	case r.Method == "PUT" && p == "/contents/apps/hello/app.yaml":
+	case r.Method == "PUT" && strings.HasPrefix(p, "/contents/apps/hello/"):
 		var in struct{ Content, Branch string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		f.file, _ = base64.StdEncoding.DecodeString(in.Content)
+		data, _ := base64.StdEncoding.DecodeString(in.Content)
+		if f.files == nil {
+			f.files = map[string]string{}
+		}
+		f.files[strings.TrimPrefix(p, "/contents/apps/hello/")] = string(data)
 		w.WriteHeader(http.StatusCreated)
 	case r.Method == "POST" && p == "/pulls":
 		w.WriteHeader(http.StatusCreated)
@@ -126,13 +130,14 @@ func TestDirVersion_IsTheDirectorysTreeHash(t *testing.T) {
 	}
 }
 
-func TestKeep_CommitsTheFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *testing.T) {
+func TestKeep_CommitsEveryFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{mergeFail: 1}
 	var pr *github.PR
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		pr, err = newBot(f).Keep(t.Context(), "hello", []byte("owners: []\n"), "t", "b")
+		files := map[string][]byte{"app.yaml": []byte("owners: []\n"), "database-db.yaml": []byte("kind: Database\n")}
+		pr, err = newBot(f).Keep(t.Context(), "hello", files, "t", "b")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +146,8 @@ func TestKeep_CommitsTheFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *tes
 	if diff := cmp.Diff(want, *pr); diff != "" {
 		t.Error(diff)
 	}
-	if got := string(f.file); got != "owners: []\n" {
-		t.Errorf("want the app.yaml committed as given, got %q", got)
+	if diff := cmp.Diff(map[string]string{"app.yaml": "owners: []\n", "database-db.yaml": "kind: Database\n"}, f.files); diff != "" {
+		t.Errorf("want every file committed as given: %s", diff)
 	}
 	if last := f.calls[len(f.calls)-1]; !strings.HasPrefix(last, "DELETE ") {
 		t.Errorf("want the branch deleted last, got %s", last)
@@ -152,7 +157,7 @@ func TestKeep_CommitsTheFileThenMergesAndDeletesTheBranchOnceGitHubAllows(t *tes
 func TestKeep_ReturnsErrAppExistsAndWritesNothingWhenTheAppIsInTheRepo(t *testing.T) {
 	t.Parallel()
 	f := &fakeGitHub{dirExists: true}
-	_, err := newBot(f).Keep(t.Context(), "hello", nil, "t", "b")
+	_, err := newBot(f).Keep(t.Context(), "hello", map[string][]byte{"app.yaml": nil}, "t", "b")
 	if !errors.Is(err, github.ErrAppExists) {
 		t.Fatalf("want ErrAppExists, got %v", err)
 	}
@@ -166,7 +171,7 @@ func TestKeep_ReturnsTheOpenPRWithAnErrorWhenGitHubNeverAllowsTheMerge(t *testin
 	var pr *github.PR
 	var err error
 	synctest.Test(t, func(t *testing.T) {
-		pr, err = newBot(&fakeGitHub{mergeFail: -1}).Keep(t.Context(), "hello", []byte("x"), "t", "b")
+		pr, err = newBot(&fakeGitHub{mergeFail: -1}).Keep(t.Context(), "hello", map[string][]byte{"app.yaml": []byte("x")}, "t", "b")
 	})
 	if err == nil {
 		t.Fatal("want an error, got nil")

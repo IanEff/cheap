@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/IanEff/cheap/internal/apps"
+	"github.com/IanEff/cheap/internal/databases"
 	"github.com/IanEff/cheap/internal/kube"
 	"github.com/IanEff/cheap/internal/sandbox"
 )
@@ -65,6 +66,9 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, p person) {
 			return
 		}
 		req.Port = n
+	}
+	if db := r.FormValue("database"); db != "" {
+		req.Secrets = []string{databases.SecretName(db)}
 	}
 	if req.Name == "" || req.Image == "" {
 		back(w, r, "err", "An app needs a name and an image.")

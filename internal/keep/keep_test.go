@@ -3,11 +3,15 @@ package keep_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/IanEff/cheap/internal/appchart/appcharttest"
 	"github.com/IanEff/cheap/internal/apps"
+	"github.com/IanEff/cheap/internal/databases"
 	"github.com/IanEff/cheap/internal/github"
 	"github.com/IanEff/cheap/internal/keep"
 	"github.com/IanEff/cheap/internal/kube"
@@ -19,22 +23,27 @@ var ian = login.User{RCID: "7776", Name: "Ian"}
 
 // fakeBot records what Keep asks the merge bot for.
 type fakeBot struct {
-	committed map[string]string // app name to app.yaml
+	committed map[string]map[string]string // app name to its files
 	mergeErr  error
 }
 
-func (b *fakeBot) Keep(_ context.Context, name string, appYAML []byte, _, _ string) (*github.PR, error) {
+func (b *fakeBot) Keep(_ context.Context, name string, files map[string][]byte, _, _ string) (*github.PR, error) {
 	if b.committed == nil {
-		b.committed = map[string]string{}
+		b.committed = map[string]map[string]string{}
 	}
-	b.committed[name] = string(appYAML)
+	b.committed[name] = map[string]string{}
+	for f, data := range files {
+		b.committed[name][f] = string(data)
+	}
 	return &github.PR{Number: 7, URL: "https://github.com/rc/heap-k8s/pull/7", Merged: b.mergeErr == nil}, b.mergeErr
 }
 
 // sandboxWith is a client whose u-7776 holds the app req, launched by Ian.
 func sandboxWith(t *testing.T, req apps.Request) *kube.Client {
 	t.Helper()
-	c := kubefake.New(apps.Resources, nil)
+	kinds := maps.Clone(apps.Resources)
+	maps.Copy(kinds, databases.Resources)
+	c := kubefake.New(kinds, nil)
 	if err := apps.Launch(t.Context(), c, appcharttest.Chart(), "u-7776", ian, req); err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +62,9 @@ func TestKeep_CommitsTheAppAndMarksItKept(t *testing.T) {
 	if res.PR != "https://github.com/rc/heap-k8s/pull/7" || res.AlreadyKept {
 		t.Errorf("want the new PR, got %+v", res)
 	}
-	if want := string(apps.AppYAML(ian, "u-7776", hello)); bot.committed["hello"] != want {
-		t.Errorf("want the sandbox's own app.yaml committed, got:\n%s", bot.committed["hello"])
+	want := map[string]string{"app.yaml": string(apps.AppYAML(ian, "u-7776", hello))}
+	if diff := cmp.Diff(want, bot.committed["hello"]); diff != "" {
+		t.Errorf("want only the sandbox's own app.yaml committed: %s", diff)
 	}
 	a, err := apps.Get(t.Context(), c, "u-7776", "hello")
 	if err != nil {
@@ -106,5 +116,26 @@ func TestKeep_NamesTheOpenPRWhenTheMergeFails(t *testing.T) {
 	}
 	if res.PR == "" {
 		t.Error("want the open PR in the result")
+	}
+}
+
+func TestKeep_CarriesTheAppsDatabaseAsANewProtectedOne(t *testing.T) {
+	t.Parallel()
+	withDB := hello
+	withDB.Secrets = []string{databases.SecretName("mydb")}
+	c, bot := sandboxWith(t, withDB), &fakeBot{}
+	if err := databases.Create(t.Context(), c, "u-7776", "mydb", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := keep.Keep(t.Context(), c, bot, appcharttest.Chart(), ian, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"mydb"}, res.Databases); diff != "" {
+		t.Errorf("databases: %s", diff)
+	}
+	want := string(databases.ManifestYAML("mydb", true))
+	if got := bot.committed["hello"]["database-mydb.yaml"]; got != want {
+		t.Errorf("want database-mydb.yaml protected, as databases.Manifest has it, got:\n%s", got)
 	}
 }

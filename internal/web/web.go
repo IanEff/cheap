@@ -18,6 +18,7 @@ import (
 
 	"github.com/IanEff/cheap/internal/appchart"
 	"github.com/IanEff/cheap/internal/apps"
+	"github.com/IanEff/cheap/internal/databases"
 	"github.com/IanEff/cheap/internal/keep"
 	"github.com/IanEff/cheap/internal/kube"
 	"github.com/IanEff/cheap/internal/login"
@@ -75,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.home)
 	s.sandboxRoutes(mux)
 	s.appRoutes(mux)
+	s.databaseRoutes(mux)
 	s.keepRoutes(mux)
 	// Every form posts to the same origin; a cross-site POST is refused
 	// before it reaches a handler.
@@ -135,11 +137,12 @@ func (s *Server) signedIn(h func(http.ResponseWriter, *http.Request, person)) ht
 // home is the whole page. What it shows depends on whether you're logged in
 // and where your sandbox is.
 type home struct {
-	User    *login.User
-	Sandbox string
-	State   sandbox.State
-	Apps    []apps.App
-	CanKeep bool
+	User      *login.User
+	Sandbox   string
+	State     sandbox.State
+	Apps      []apps.App
+	Databases []databases.Database
+	CanKeep   bool
 	// Err and Msg come back from a form, for the banner; Error is from
 	// building this page.
 	Err, Msg, Error string
@@ -164,6 +167,9 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		d.State, d.Apps, err = s.sandboxAndApps(ctx, p)
+		if err == nil && d.State == sandbox.Ready {
+			d.Databases, err = databases.List(ctx, p.kube, p.ns)
+		}
 		if err != nil {
 			d.Error = kube.Message(err)
 		}

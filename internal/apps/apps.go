@@ -97,9 +97,10 @@ type App struct {
 // spec is the part of an app.yaml the page shows.
 type spec struct {
 	Containers map[string]struct {
-		Image  string           `json:"image"`
-		Ports  map[string]int64 `json:"ports"`
-		Access any              `json:"access"`
+		Image   string           `json:"image"`
+		Ports   map[string]int64 `json:"ports"`
+		Access  any              `json:"access"`
+		Secrets []string         `json:"secrets"`
 	} `json:"containers"`
 }
 
@@ -112,6 +113,9 @@ type Request struct {
 	// Host is the app's host under k8s.cluster.recurse.com; if empty,
 	// <name>-<namespace>.
 	Host string
+	// Secrets are Secrets in the sandbox whose every key becomes an
+	// environment variable, such as a database's credentials.
+	Secrets []string
 }
 
 // AppYAML is the app.yaml for req, launched by owner into ns: one container
@@ -135,7 +139,27 @@ func AppYAML(owner login.User, ns string, req Request) []byte {
 	if req.Public {
 		b.WriteString("    access: rc_public_url\n")
 	}
+	if len(req.Secrets) > 0 {
+		b.WriteString("    secrets:\n")
+		for _, s := range req.Secrets {
+			fmt.Fprintf(&b, "      - %s\n", strconv.Quote(s))
+		}
+	}
 	return []byte(b.String())
+}
+
+// Secrets are the Secrets an app.yaml's containers load, sorted, each once.
+func Secrets(appYAML []byte) ([]string, error) {
+	var s spec
+	if err := yaml.Unmarshal(appYAML, &s); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range s.Containers {
+		out = append(out, c.Secrets...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // ErrExists is returned when the sandbox already has an app of that name.
