@@ -1,3 +1,12 @@
 # Local settings, including the OIDC client secret. Never commit.
 .env
+.envrc
+
+# Build output
+bin/
 /cheap
+*.test
+coverage.*
+
+# macOS
+.DS_Store

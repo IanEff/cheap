@@ -1,0 +1,42 @@
+# cheap
+
+Long-running service: the launch page for Heap, RC's community Kubernetes cluster. Module `github.com/IanEff/cheap`. The README's "Working on it" section has the package map; read it before adding a file.
+
+## Commands
+
+```sh
+make run          # reads .env, then go run ./cmd/cheap
+make ci           # fmt-check, vet, lint, test (-race), build
+make vulncheck    # govulncheck, separate from ci
+make image TAG=x  # both platforms to ghcr.io/ianeff/cheap
+go test ./internal/keep -run TestProblem
+```
+
+## Definition of done
+
+- `make ci` is green.
+- `make vulncheck` is clean.
+
+## cHeap's rules
+
+- cHeap holds no cluster credential. Every Kubernetes call goes through `heap.Client`, made by `Cluster.As` with the logged-in person's own id token. Never mount a ServiceAccount token or add impersonation.
+- `cmd/cheap` stays a shim. Behaviour goes in a package under `internal/`, tested from a `_test` package.
+- A client of anything outside (GitHub, a registry, Prometheus) takes its base URL and `*http.Client` as fields, as `mergebot.Bot` does, so a test hands it a fake.
+- Test names are sentences: `TestThing_DoesWhatUnderWhichCondition`.
+- Messages written for a person (`keep.Problem`, the page's banners) are strings, not errors.
+- The repo is public. Before every push, check that nothing from `.env` is in `git ls-files`.
+
+## Go house rules
+
+- Errors: wrap with `%w`, compare with `errors.Is` / `errors.As`, combine with `errors.Join`. Package-level `var ErrFoo = errors.New(...)` for sentinels.
+- Never return a typed-nil pointer as an `error`; return literal `nil`.
+- Accept interfaces, return structs. Interfaces are consumer-defined, not shipped with the implementation.
+- `context.Context` is the first parameter, never a struct field. Thread it through; no `context.Background()` deep in call chains.
+- Run `go test -race` for concurrency. Use `testing/synctest` for deterministic time and concurrency tests.
+- Use stdlib: `any`, builtins (`min`/`max`/`clear`), `log/slog`, `slices`/`maps` over hand-rolled loops.
+- Don't guess signatures or find-replace blindly; use `go doc` or gopls.
+
+## Service shape
+
+- Logs go through `slog`'s text handler on stderr (`cmd/cheap/main.go`); no `fmt.Println`.
+- Shutdown is driven by `signal.NotifyContext`; new long-running work selects on `ctx.Done()` and exits cleanly.

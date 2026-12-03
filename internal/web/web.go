@@ -1,4 +1,7 @@
-package main
+// Package web is cHeap's page, the forms it posts and the JSON it polls.
+// Every handler that touches the cluster does so as the logged-in person,
+// through [heap.Client].
+package web
 
 import (
 	"context"
@@ -14,6 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/IanEff/cheap/internal/heap"
+	"github.com/IanEff/cheap/internal/keep"
+	"github.com/IanEff/cheap/internal/login"
+	"github.com/IanEff/cheap/internal/mergebot"
 )
 
 //go:embed templates/*.html
@@ -24,22 +32,29 @@ var staticFS embed.FS
 
 var page = template.Must(template.ParseFS(templateFS, "templates/*.html"))
 
-type server struct {
-	auth *auth
-	kube *kube
-	gh   *github // nil when cHeap has no bot token: no Keep it
+// Server is cHeap's web front end.
+type Server struct {
+	login   *login.Login
+	cluster *heap.Cluster
+	bot     *mergebot.Bot // nil when cHeap has no bot token: no Keep it
 }
 
-func newServer(a *auth, k *kube, gh *github) *server { return &server{auth: a, kube: k, gh: gh} }
+// NewServer returns a server that logs people in with l and reaches the
+// cluster as them through c. With bot nil, there's no Keep it.
+func NewServer(l *login.Login, c *heap.Cluster, bot *mergebot.Bot) *Server {
+	return &Server{login: l, cluster: c, bot: bot}
+}
 
-func (s *server) routes() http.Handler {
+// Handler is every route, with cross-origin protection and cHeap's security
+// headers.
+func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(staticFS, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
-	mux.HandleFunc("GET /login", s.auth.login)
-	mux.HandleFunc("GET /callback", s.auth.callback)
-	mux.HandleFunc("POST /logout", s.auth.logout)
+	mux.HandleFunc("GET /login", s.login.Start)
+	mux.HandleFunc("GET /callback", s.login.Callback)
+	mux.HandleFunc("POST /logout", s.login.Logout)
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("GET /api/apps", s.signedIn(s.apiApps))
 	mux.HandleFunc("POST /sandbox", s.signedIn(s.makeSandbox))
@@ -61,12 +76,12 @@ func securityHeaders(h http.Handler) http.Handler {
 	})
 }
 
-// signedIn runs h with a cluster session as the logged-in user, or sends the
+// signedIn runs h with a cluster client as the logged-in user, or sends the
 // browser to log in.
-func (s *server) signedIn(h func(http.ResponseWriter, *http.Request, *as)) http.HandlerFunc {
+func (s *Server) signedIn(h func(http.ResponseWriter, *http.Request, *heap.Client)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := s.client(r)
-		if errors.Is(err, errLoginAgain) {
+		if errors.Is(err, login.ErrLoginAgain) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
@@ -82,50 +97,51 @@ func (s *server) signedIn(h func(http.ResponseWriter, *http.Request, *as)) http.
 	}
 }
 
-// client is a cluster client as the logged-in person, or errLoginAgain.
-func (s *server) client(r *http.Request) (*as, error) {
-	sess := s.auth.current(r)
+// client is a cluster client as the logged-in person, or
+// [login.ErrLoginAgain].
+func (s *Server) client(r *http.Request) (*heap.Client, error) {
+	sess := s.login.Current(r)
 	if sess == nil {
-		return nil, errLoginAgain
+		return nil, login.ErrLoginAgain
 	}
-	tok, err := s.auth.token(r.Context(), sess)
+	tok, err := s.login.Token(r.Context(), sess)
 	if err != nil {
 		return nil, err
 	}
-	return s.kube.as(sess.user, tok)
+	return s.cluster.As(sess.User(), tok)
 }
 
 type homeData struct {
-	User         *user
+	User         *heap.User
 	SandboxReady bool
 	HasSandbox   bool
-	Apps         []app
+	Apps         []heap.App
 	CanKeep      bool
 	Err          string
 	Msg          string
 	Error        string
 }
 
-func (s *server) home(w http.ResponseWriter, r *http.Request) {
-	d := homeData{Err: r.URL.Query().Get("err"), Msg: r.URL.Query().Get("msg"), CanKeep: s.gh != nil}
-	if sess := s.auth.current(r); sess != nil {
-		u := sess.user
+func (s *Server) home(w http.ResponseWriter, r *http.Request) {
+	d := homeData{Err: r.URL.Query().Get("err"), Msg: r.URL.Query().Get("msg"), CanKeep: s.bot != nil}
+	if sess := s.login.Current(r); sess != nil {
+		u := sess.User()
 		d.User = &u
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		c, err := s.client(r)
-		if errors.Is(err, errLoginAgain) {
+		if errors.Is(err, login.ErrLoginAgain) {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
 		}
 		if err == nil {
-			d.HasSandbox, d.SandboxReady, err = c.sandbox(ctx)
+			d.HasSandbox, d.SandboxReady, err = c.Sandbox(ctx)
 		}
 		if err == nil && d.SandboxReady {
-			d.Apps, err = c.apps(ctx)
+			d.Apps, err = c.Apps(ctx)
 		}
 		if err != nil {
-			d.Error = apiMessage(err)
+			d.Error = heap.Message(err)
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -134,38 +150,40 @@ func (s *server) home(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) apiApps(w http.ResponseWriter, r *http.Request, c *as) {
+func (s *Server) apiApps(w http.ResponseWriter, r *http.Request, c *heap.Client) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	exists, ready, err := c.sandbox(ctx)
-	var apps []app
+	exists, ready, err := c.Sandbox(ctx)
+	var apps []heap.App
 	if err == nil && ready {
-		apps, err = c.apps(ctx)
+		apps, err = c.Apps(ctx)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": apiMessage(err)})
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": heap.Message(err)})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"sandbox": exists, "sandboxReady": ready, "apps": apps, "canKeep": s.gh != nil})
+	_ = json.NewEncoder(w).Encode(map[string]any{"sandbox": exists, "sandboxReady": ready, "apps": apps, "canKeep": s.bot != nil})
 }
 
+// back sends the browser home with a message for the banner: key "msg" for
+// good news, "err" for bad.
 func back(w http.ResponseWriter, r *http.Request, key, text string) {
 	http.Redirect(w, r, "/?"+url.Values{key: {text}}.Encode(), http.StatusSeeOther)
 }
 
-func (s *server) makeSandbox(w http.ResponseWriter, r *http.Request, c *as) {
-	if err := c.createSandbox(r.Context()); err != nil {
-		back(w, r, "err", apiMessage(err))
+func (s *Server) makeSandbox(w http.ResponseWriter, r *http.Request, c *heap.Client) {
+	if err := c.CreateSandbox(r.Context()); err != nil {
+		back(w, r, "err", heap.Message(err))
 		return
 	}
-	slog.Info("sandbox", "user", c.u.Username())
-	back(w, r, "msg", "Your sandbox "+c.u.Sandbox()+" is on its way.")
+	slog.Info("sandbox", "user", c.User().Username())
+	back(w, r, "msg", "Your sandbox "+c.User().Sandbox()+" is on its way.")
 }
 
-func (s *server) launch(w http.ResponseWriter, r *http.Request, c *as) {
-	req := launchRequest{
+func (s *Server) launch(w http.ResponseWriter, r *http.Request, c *heap.Client) {
+	req := heap.Launch{
 		Name:   strings.TrimSpace(r.FormValue("name")),
 		Image:  strings.TrimSpace(r.FormValue("image")),
 		Public: r.FormValue("public") == "on",
@@ -183,21 +201,21 @@ func (s *server) launch(w http.ResponseWriter, r *http.Request, c *as) {
 		back(w, r, "err", "An app needs a name and an image.")
 		return
 	}
-	if err := c.launch(r.Context(), req); err != nil {
-		back(w, r, "err", apiMessage(err))
+	if err := c.Launch(r.Context(), req); err != nil {
+		back(w, r, "err", heap.Message(err))
 		return
 	}
-	slog.Info("launch", "user", c.u.Username(), "app", req.Name, "image", req.Image)
+	slog.Info("launch", "user", c.User().Username(), "app", req.Name, "image", req.Image)
 	back(w, r, "msg", "Launching "+req.Name+".")
 }
 
-func (s *server) deleteApp(w http.ResponseWriter, r *http.Request, c *as) {
+func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request, c *heap.Client) {
 	name := r.PathValue("name")
-	if err := c.deleteApp(r.Context(), name); err != nil {
-		back(w, r, "err", apiMessage(err))
+	if err := c.DeleteApp(r.Context(), name); err != nil {
+		back(w, r, "err", heap.Message(err))
 		return
 	}
-	slog.Info("delete", "user", c.u.Username(), "app", name)
+	slog.Info("delete", "user", c.User().Username(), "app", name)
 	back(w, r, "msg", "Deleted "+name+".")
 }
 
@@ -205,67 +223,66 @@ func (s *server) deleteApp(w http.ResponseWriter, r *http.Request, c *as) {
 // pull request the bot opens and merges. Argo CD then deploys app-<name>.
 // The HeapApp is read with the user's own token, so only its owner can keep
 // it; the sandbox copy keeps running until they delete it.
-func (s *server) keep(w http.ResponseWriter, r *http.Request, c *as) {
-	if s.gh == nil {
+func (s *Server) keep(w http.ResponseWriter, r *http.Request, c *heap.Client) {
+	if s.bot == nil {
 		back(w, r, "err", "Keep it isn't set up on this cHeap.")
 		return
 	}
+	u := c.User()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	a, err := c.app(ctx, r.PathValue("name"))
+	a, err := c.App(ctx, r.PathValue("name"))
 	if err != nil {
-		back(w, r, "err", apiMessage(err))
+		back(w, r, "err", heap.Message(err))
 		return
 	}
 	if a.Kept != "" {
 		back(w, r, "msg", a.Name+" is already kept: "+a.Kept)
 		return
 	}
-	hosts, err := s.gh.platformHosts(ctx)
+	hosts, err := s.bot.PlatformHosts(ctx)
 	if err != nil {
-		slog.Error("keep", "user", c.u.Username(), "app", a.Name, "err", err)
+		slog.Error("keep", "user", u.Username(), "app", a.Name, "err", err)
 		back(w, r, "err", "Couldn't read heap-k8s: "+err.Error())
 		return
 	}
-	if why := keepCheck(a, hosts); why != "" {
+	if why := keep.Problem(a, hosts); why != "" {
 		back(w, r, "err", why)
 		return
 	}
-	title := "feat(apps): keep " + a.Name + " from cHeap"
-	body := fmt.Sprintf("Kept from cHeap by %s (%s), from their sandbox %s.\n\n"+
-		"cHeap opened this pull request and merged it as the merge bot. Argo CD deploys it as `app-%s`, "+
-		"from `charts/rc-app-template`.", c.u.Username(), c.u.Name, c.u.Sandbox(), a.Name)
-	pr, err := s.gh.keep(ctx, a.Name, appYAML(c.u, a), title, body)
+	title, body := keep.PullRequest(u, a)
+	pr, err := s.bot.Keep(ctx, a.Name, keep.AppYAML(u, a), title, body)
 	switch {
-	case errors.Is(err, errExists):
+	case errors.Is(err, mergebot.ErrAppExists):
 		back(w, r, "err", "heap-k8s already has an app called "+a.Name+". Relaunch it under another name to keep it.")
 		return
 	case pr == nil && err != nil:
-		slog.Error("keep", "user", c.u.Username(), "app", a.Name, "err", err)
+		slog.Error("keep", "user", u.Username(), "app", a.Name, "err", err)
 		back(w, r, "err", "Couldn't open the pull request: "+err.Error())
 		return
 	}
-	if mErr := c.markKept(ctx, a.Name, pr.URL); mErr != nil {
-		slog.Error("keep: mark", "user", c.u.Username(), "app", a.Name, "err", mErr)
+	if mErr := c.MarkKept(ctx, a.Name, pr.URL); mErr != nil {
+		slog.Error("keep: mark", "user", u.Username(), "app", a.Name, "err", mErr)
 	}
 	if err != nil {
-		slog.Error("keep: merge", "user", c.u.Username(), "app", a.Name, "pr", pr.URL, "err", err)
+		slog.Error("keep: merge", "user", u.Username(), "app", a.Name, "pr", pr.URL, "err", err)
 		back(w, r, "err", "Opened "+pr.URL+" but couldn't merge it ("+err.Error()+"). Anyone with write access to heap-k8s can merge it.")
 		return
 	}
-	slog.Info("keep", "user", c.u.Username(), "app", a.Name, "pr", pr.URL)
+	slog.Info("keep", "user", u.Username(), "app", a.Name, "pr", pr.URL)
 	back(w, r, "msg", fmt.Sprintf("Kept %s: %s is merged. Argo CD deploys app-%s within a minute or so, at https://%s.k8s.cluster.recurse.com.",
 		a.Name, pr.URL, a.Name, a.Name))
 }
 
-func (s *server) logs(w http.ResponseWriter, r *http.Request, c *as) {
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, c *heap.Client) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	text, err := c.logs(ctx, r.PathValue("name"), 200)
+	text, err := c.Logs(ctx, r.PathValue("name"), 200)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
-		text = apiMessage(err)
+		text = heap.Message(err)
 	}
-	_, _ = w.Write([]byte(text))
+	// text/plain with nosniff: the browser never renders it as HTML.
+	_, _ = w.Write([]byte(text)) //nolint:gosec // see above
 }

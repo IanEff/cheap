@@ -1,11 +1,12 @@
-// Command cheap is cHeap, the launch page for Heap, RC's community Kubernetes
-// cluster. A Recurser logs in through batchmate.id, makes their sandbox
-// namespace, launches containers as HeapApps and watches them come up.
+// Package cheap is cHeap, the launch page for Heap, RC's community
+// Kubernetes cluster. A Recurser logs in through batchmate.id, makes their
+// sandbox namespace, launches containers as HeapApps and watches them come
+// up.
 //
 // cHeap has no rights in the cluster. Every Kubernetes call it makes carries
 // the logged-in Recurser's own id token, so the cluster's RBAC and admission
 // policies decide what each person may do, exactly as for kubectl.
-package main
+package cheap
 
 import (
 	"context"
@@ -14,14 +15,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
+
+	"github.com/IanEff/cheap/internal/heap"
+	"github.com/IanEff/cheap/internal/login"
+	"github.com/IanEff/cheap/internal/mergebot"
+	"github.com/IanEff/cheap/internal/web"
 )
 
-// config is everything cHeap reads from its environment.
-type config struct {
+// Config is everything cHeap reads from its environment.
+type Config struct {
 	// URL is where browsers reach cHeap; the OIDC redirect is URL + "/callback".
 	URL *url.URL
 	// Listen is the address the HTTP server binds.
@@ -37,19 +40,22 @@ type config struct {
 	GitHubAPI  string
 }
 
-func loadConfig() (config, error) {
+// ConfigFromEnv reads cHeap's settings through getenv, which is [os.Getenv]
+// in cHeap and a map in tests. The README lists each variable and its
+// default.
+func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	get := func(k, def string) string {
-		if v := os.Getenv(k); v != "" {
+		if v := getenv(k); v != "" {
 			return v
 		}
 		return def
 	}
-	c := config{
+	c := Config{
 		Listen:       get("CHEAP_LISTEN", ":8090"),
 		Issuer:       get("CHEAP_ISSUER", "https://batchmate.id"),
-		ClientID:     os.Getenv("CHEAP_OIDC_CLIENT_ID"),
-		ClientSecret: os.Getenv("CHEAP_OIDC_CLIENT_SECRET"),
-		GitHubToken:  os.Getenv("CHEAP_GITHUB_TOKEN"),
+		ClientID:     getenv("CHEAP_OIDC_CLIENT_ID"),
+		ClientSecret: getenv("CHEAP_OIDC_CLIENT_SECRET"),
+		GitHubToken:  getenv("CHEAP_GITHUB_TOKEN"),
 		GitHubRepo:   get("CHEAP_GITHUB_REPO", "recursecenter/heap-k8s"),
 		GitHubAPI:    get("CHEAP_GITHUB_API", "https://api.github.com"),
 	}
@@ -65,42 +71,38 @@ func loadConfig() (config, error) {
 	return c, nil
 }
 
-func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if err := run(); err != nil {
-		slog.Error("cheap stopped", "err", err)
-		os.Exit(1)
-	}
-}
-
-func run() error {
-	cfg, err := loadConfig()
+// Run serves cHeap until ctx is done, then shuts the server down.
+func Run(ctx context.Context, cfg Config) error {
+	l, err := login.New(ctx, login.Config{
+		Issuer:       cfg.Issuer,
+		ClientID:     cfg.ClientID,
+		ClientSecret: cfg.ClientSecret,
+		URL:          cfg.URL,
+	})
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	auth, err := newAuth(ctx, cfg)
+	cluster, err := heap.FindCluster()
 	if err != nil {
 		return err
 	}
-	kube, err := newKube()
-	if err != nil {
-		return err
+	var bot *mergebot.Bot
+	if cfg.GitHubToken != "" {
+		bot = mergebot.New(cfg.GitHubToken, cfg.GitHubRepo)
+		bot.BaseURL = cfg.GitHubAPI
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           newServer(auth, kube, newGitHub(cfg)).routes(),
+		Handler:           web.NewServer(l, cluster, bot).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer, "keep", cfg.GitHubToken != "", "repo", cfg.GitHubRepo)
+	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer, "keep", bot != nil, "repo", cfg.GitHubRepo)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

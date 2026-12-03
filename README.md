@@ -1,6 +1,6 @@
 # cHeap: a low-effort alternative to wrestling with Kubernetes
 
-<img src="static/logo.svg" alt="A gopher in a sheep costume" width="96" align="right">
+<img src="internal/web/static/logo.svg" alt="A gopher in a sheep costume" width="96" align="right">
 
 The launch page for Heap, the Recurse Center's community Kubernetes cluster. Log in with your RC account, make your sandbox, launch a container, and it's at an HTTPS URL a few seconds later.
 
@@ -50,11 +50,30 @@ In the cluster it finds the API server from `KUBERNETES_SERVICE_HOST` and trusts
 
 ```sh
 cp .env.example .env   # fill in the secret and KUBECONFIG
-set -a; . ./.env; set +a
-go run .
+make run
 ```
 
-The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively; the Dockerfile has the `buildx` line.
+The image cross-compiles, so an arm64 laptop builds Heap's amd64 image natively. `make image TAG=<tag>` builds both platforms with the version stamped in and pushes them to `ghcr.io/ianeff/cheap`.
+
+## Working on it
+
+`make ci` is the bar: gofmt, `go vet`, golangci-lint, the tests under `-race`, and a build. `make vulncheck` runs govulncheck on its own. GitHub Actions runs the same steps on every pull request.
+
+`cmd/cheap` is a shim. Everything else is a package under `internal/`, one concern each:
+
+| Package | What it owns | Never |
+|---|---|---|
+| `cmd/cheap` | `-version`, the environment, signals, the exit code | Anything worth testing |
+| `internal/cheap` | `Config` from the environment; `Run` wires the other packages together and serves | Calls the cluster or GitHub itself |
+| `internal/login` | The batchmate.id login with PKCE, and sessions and token refresh, in memory | Knows what a HeapApp is |
+| `internal/heap` | The API server as one person: their sandbox, HeapApps and logs | Holds a credential of its own |
+| `internal/keep` | A kept app's `app.yaml`, and the chart's rules checked before the pull request | Touches the network |
+| `internal/mergebot` | GitHub: reads `platform.yaml`, opens the Keep it pull request and merges it | Merges a pull request it didn't open |
+| `internal/web` | Routes, handlers, `templates/` and `static/`, both embedded | Reaches the cluster except through `heap.Client` |
+
+The shape is John Arundel's, from *The Power of Go: Tools*: `main` does as little as possible, and a client takes its base URL and `*http.Client` as fields so a test can hand it a fake. Tests sit in external `_test` packages, so they see only what a caller sees, and their names are sentences, after *The Power of Go: Tests* (`TestKeep_ReturnsErrAppExistsAndWritesNothingWhenTheAppIsInTheRepo`). The fake GitHub in `internal/mergebot` is an `http.RoundTripper`, so the merge retries run on `testing/synctest`'s clock and the whole suite takes about a second.
+
+`internal/login`, `internal/heap` and `internal/web` have no tests yet.
 
 ## Feedback
 
