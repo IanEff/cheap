@@ -10,7 +10,7 @@
       <label class="check"><input type="checkbox" name="public" checked> Public URL</label>
       <button type="submit">Launch</button>
     </form>
-    <p class="hint">Images must run as a non-root user. The URL is <code>https://&lt;host&gt;.k8s.cluster.recurse.com</code>, reachable from RC's networks.</p>
+    <p class="hint">Name the image's registry and pin a tag: <code>docker.io/library/…:1.2</code>, never <code>:latest</code>. It must run as a non-root user. The URL is <code>https://&lt;host&gt;.k8s.cluster.recurse.com</code>, reachable from RC's networks.</p>
   </section>
 
   <section class="card">
@@ -27,6 +27,7 @@
           <td class="status">{{if .Ready}}Ready{{else}}{{.Message}}{{end}}</td>
           <td class="actions">
             <button type="button" class="quiet" data-logs="{{.Name}}">Logs</button>
+            <a class="quiet" href="/apps/{{.Name}}/app.yaml" target="_blank" rel="noopener">app.yaml</a>
             {{if .Kept}}<a class="quiet" href="{{.Kept}}" target="_blank" rel="noopener">Kept</a>{{else if $.CanKeep}}<form method="post" action="/apps/{{.Name}}/keep"><button type="submit" class="quiet">Keep it</button></form>{{end}}
             <form method="post" action="/apps/{{.Name}}/delete"><button type="submit" class="quiet danger">Delete</button></form>
           </td>
@@ -45,17 +46,10 @@
   </section>
 
   <section class="card">
-    <h2>The same thing with kubectl</h2>
-    <pre>kubectl get heapapps -n {{$.Sandbox}}
-kubectl apply -n {{$.Sandbox}} -f - &lt;&lt;'EOF'
-apiVersion: heap.recurse.com/v1alpha1
-kind: HeapApp
-metadata:
-  name: hello
-spec:
-  image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine
-  public: true
-EOF</pre>
-    <p class="hint">Keep it puts an app in heap-k8s as <code>apps/&lt;name&gt;/app.yaml</code>, where Argo CD runs it for good at <code>https://&lt;name&gt;.k8s.cluster.recurse.com</code>. The sandbox copy keeps running until you delete it.</p>
+    <h2>What an app is</h2>
+    <p>Each app is an <code>app.yaml</code>, the same file heap-k8s's <code>apps/&lt;name&gt;/</code> holds, rendered by heap-k8s's own chart, <code>charts/rc-app-template</code>. cHeap keeps it in the ConfigMap <code>cheap-&lt;name&gt;</code>; deleting that deletes the app.</p>
+    <pre>kubectl get configmaps -n {{$.Sandbox}} -l app.kubernetes.io/managed-by=cheap
+kubectl get deployments,services,ingresses -n {{$.Sandbox}} -l heap.recurse.com/app</pre>
+    <p class="hint">Keep it commits the same <code>app.yaml</code> to heap-k8s as <code>apps/&lt;name&gt;/app.yaml</code>, where Argo CD runs it for good at <code>https://&lt;name&gt;.k8s.cluster.recurse.com</code>. The sandbox copy keeps running until you delete it.</p>
   </section>
 {{end}}

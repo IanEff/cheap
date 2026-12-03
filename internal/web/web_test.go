@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/IanEff/cheap/internal/appchart"
+	"github.com/IanEff/cheap/internal/appchart/appcharttest"
 	"github.com/IanEff/cheap/internal/apps"
 	"github.com/IanEff/cheap/internal/kube"
 	"github.com/IanEff/cheap/internal/kube/kubefake"
@@ -37,10 +40,18 @@ func (f fakeCluster) As(string) (*kube.Client, error) { return f.c, nil }
 
 var ian = fakeAuth{user: login.User{RCID: "7776", Name: "Ian"}}
 
-var listKinds = map[schema.GroupVersionResource]string{
-	sandbox.Resource: "HeapSandboxList",
-	apps.Resource:    "HeapAppList",
+func listKinds() map[schema.GroupVersionResource]string {
+	kinds := map[schema.GroupVersionResource]string{sandbox.Resource: "HeapSandboxList"}
+	for gvr, list := range apps.Resources {
+		kinds[gvr] = list
+	}
+	return kinds
 }
+
+// standIn is a chart source that always gives the stand-in chart.
+type standIn struct{}
+
+func (standIn) Chart(context.Context) (*appchart.Chart, error) { return appcharttest.Chart(), nil }
 
 // readySandbox is u-7776, made and ready.
 func readySandbox() runtime.Object {
@@ -54,13 +65,13 @@ func readySandbox() runtime.Object {
 
 func serve(auth web.Auth, c *kube.Client, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	web.NewServer(auth, fakeCluster{c}, nil).Handler().ServeHTTP(w, r)
+	web.NewServer(auth, fakeCluster{c}, standIn{}, nil).Handler().ServeHTTP(w, r)
 	return w
 }
 
 func TestHome_ShowsTheLoginButtonToSomeoneNotLoggedIn(t *testing.T) {
 	t.Parallel()
-	w := serve(fakeAuth{err: login.ErrNotLoggedIn}, kubefake.New(listKinds, nil), httptest.NewRequest("GET", "/", nil))
+	w := serve(fakeAuth{err: login.ErrNotLoggedIn}, kubefake.New(listKinds(), nil), httptest.NewRequest("GET", "/", nil))
 	if !strings.Contains(w.Body.String(), "Log in via Recurse") {
 		t.Errorf("want the login button, got:\n%s", w.Body)
 	}
@@ -68,7 +79,7 @@ func TestHome_ShowsTheLoginButtonToSomeoneNotLoggedIn(t *testing.T) {
 
 func TestHome_OffersASandboxToSomeoneWithoutOne(t *testing.T) {
 	t.Parallel()
-	w := serve(ian, kubefake.New(listKinds, nil), httptest.NewRequest("GET", "/", nil))
+	w := serve(ian, kubefake.New(listKinds(), nil), httptest.NewRequest("GET", "/", nil))
 	if body := w.Body.String(); !strings.Contains(body, "Make my sandbox") || !strings.Contains(body, "u-7776") {
 		t.Errorf("want the sandbox offer for u-7776, got:\n%s", body)
 	}
@@ -76,7 +87,7 @@ func TestHome_OffersASandboxToSomeoneWithoutOne(t *testing.T) {
 
 func TestAPIApps_AnswersUnauthorizedWhenTheLoginHasExpired(t *testing.T) {
 	t.Parallel()
-	w := serve(fakeAuth{err: login.ErrLoginAgain}, kubefake.New(listKinds, nil), httptest.NewRequest("GET", "/api/apps", nil))
+	w := serve(fakeAuth{err: login.ErrLoginAgain}, kubefake.New(listKinds(), nil), httptest.NewRequest("GET", "/api/apps", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("want 401, got %d", w.Code)
 	}
@@ -84,7 +95,7 @@ func TestAPIApps_AnswersUnauthorizedWhenTheLoginHasExpired(t *testing.T) {
 
 func TestLaunch_CreatesTheAppInTheUsersSandboxAndSaysSo(t *testing.T) {
 	t.Parallel()
-	c := kubefake.New(listKinds, []runtime.Object{readySandbox()})
+	c := kubefake.New(listKinds(), []runtime.Object{readySandbox()})
 	form := url.Values{"name": {"hello"}, "image": {"docker.io/x/hello:1"}, "public": {"on"}}
 	r := httptest.NewRequest("POST", "/apps", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -100,7 +111,7 @@ func TestLaunch_CreatesTheAppInTheUsersSandboxAndSaysSo(t *testing.T) {
 
 func TestKeep_SaysKeepItIsOffWithoutABot(t *testing.T) {
 	t.Parallel()
-	w := serve(ian, kubefake.New(listKinds, []runtime.Object{readySandbox()}), httptest.NewRequest("POST", "/apps/hello/keep", nil))
+	w := serve(ian, kubefake.New(listKinds(), []runtime.Object{readySandbox()}), httptest.NewRequest("POST", "/apps/hello/keep", nil))
 	if loc := w.Header().Get("Location"); !strings.Contains(loc, "isn%27t+set+up") {
 		t.Errorf("want a redirect saying Keep it isn't set up, got %q", loc)
 	}

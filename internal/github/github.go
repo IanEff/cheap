@@ -17,8 +17,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"sigs.k8s.io/yaml"
 )
 
 // Bot is a GitHub API client for one repository. [New] fills in the fields
@@ -107,32 +105,73 @@ func (b *Bot) call(ctx context.Context, method, path string, in, out any) error 
 
 func (b *Bot) repoPath(p string) string { return "/repos/" + b.Repo + p }
 
-// file returns a file's contents on the bot's branch.
-func (b *Bot) file(ctx context.Context, path string) ([]byte, error) {
-	var f struct {
-		Content string `json:"content"`
+// tree is the bot's branch's whole tree, recursively.
+func (b *Bot) tree(ctx context.Context) ([]treeEntry, error) {
+	var t struct {
+		Tree      []treeEntry `json:"tree"`
+		Truncated bool        `json:"truncated"`
 	}
-	if err := b.call(ctx, http.MethodGet, b.repoPath("/contents/"+path+"?ref="+url.QueryEscape(b.Branch)), nil, &f); err != nil {
+	if err := b.call(ctx, http.MethodGet, b.repoPath("/git/trees/"+url.PathEscape(b.Branch)+"?recursive=1"), nil, &t); err != nil {
 		return nil, err
 	}
-	return base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	if t.Truncated {
+		return nil, errors.New("GitHub truncated the tree")
+	}
+	return t.Tree, nil
 }
 
-// PlatformHosts are the names under the ingress domain that an app's
-// directory can't take, read from charts/rc-app-template/platform.yaml so
-// cHeap refuses exactly what the chart would.
-func (b *Bot) PlatformHosts(ctx context.Context) ([]string, error) {
-	data, err := b.file(ctx, "charts/rc-app-template/platform.yaml")
+type treeEntry struct {
+	Path string `json:"path"`
+	Type string `json:"type"` // blob or tree
+	SHA  string `json:"sha"`
+}
+
+// DirVersion is the git tree hash of the directory dir on the bot's branch.
+// It changes whenever anything in dir does.
+func (b *Bot) DirVersion(ctx context.Context, dir string) (string, error) {
+	entries, err := b.tree(ctx)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var p struct {
-		PlatformHosts []string `json:"platformHosts"`
+	for _, e := range entries {
+		if e.Path == dir && e.Type == "tree" {
+			return e.SHA, nil
+		}
 	}
-	if err := yaml.Unmarshal(data, &p); err != nil {
-		return nil, fmt.Errorf("charts/rc-app-template/platform.yaml: %w", err)
+	return "", fmt.Errorf("%s has no directory %s", b.Repo, dir)
+}
+
+// Dir reads every file under dir on the bot's branch, by path relative to
+// dir, and dir's version, as [Bot.DirVersion] gives it.
+func (b *Bot) Dir(ctx context.Context, dir string) (string, map[string][]byte, error) {
+	entries, err := b.tree(ctx)
+	if err != nil {
+		return "", nil, err
 	}
-	return p.PlatformHosts, nil
+	var version string
+	files := map[string][]byte{}
+	for _, e := range entries {
+		switch {
+		case e.Path == dir && e.Type == "tree":
+			version = e.SHA
+		case e.Type == "blob" && strings.HasPrefix(e.Path, dir+"/"):
+			var blob struct {
+				Content string `json:"content"`
+			}
+			if err := b.call(ctx, http.MethodGet, b.repoPath("/git/blobs/"+e.SHA), nil, &blob); err != nil {
+				return "", nil, err
+			}
+			data, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(blob.Content, "\n", ""))
+			if err != nil {
+				return "", nil, fmt.Errorf("%s: %w", e.Path, err)
+			}
+			files[strings.TrimPrefix(e.Path, dir+"/")] = data
+		}
+	}
+	if version == "" {
+		return "", nil, fmt.Errorf("%s has no directory %s", b.Repo, dir)
+	}
+	return version, files, nil
 }
 
 // PR is a Keep it pull request.

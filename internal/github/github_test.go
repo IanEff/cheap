@@ -45,9 +45,17 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"Not Found"}`))
-	case r.Method == "GET" && p == "/contents/charts/rc-app-template/platform.yaml":
-		content := base64.StdEncoding.EncodeToString([]byte("platformHosts:\n  - argocd\n  - cheap\n"))
-		_ = json.NewEncoder(w).Encode(map[string]string{"content": content})
+	case r.Method == "GET" && p == "/git/trees/main" && r.URL.Query().Get("recursive") == "1":
+		_, _ = w.Write([]byte(`{"truncated":false,"tree":[
+			{"path":"charts","type":"tree","sha":"t0"},
+			{"path":"charts/rc-app-template","type":"tree","sha":"t1"},
+			{"path":"charts/rc-app-template/Chart.yaml","type":"blob","sha":"b1"},
+			{"path":"charts/rc-app-template/templates","type":"tree","sha":"t2"},
+			{"path":"charts/rc-app-template/templates/service.yaml","type":"blob","sha":"b2"},
+			{"path":"charts/project/Chart.yaml","type":"blob","sha":"b3"}]}`))
+	case r.Method == "GET" && strings.HasPrefix(p, "/git/blobs/"):
+		content := map[string]string{"b1": "name: rc-app-template\n", "b2": "kind: Service\n"}[strings.TrimPrefix(p, "/git/blobs/")]
+		_ = json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	case r.Method == "GET" && p == "/git/ref/heads/main":
 		_, _ = w.Write([]byte(`{"object":{"sha":"abc"}}`))
 	case r.Method == "POST" && p == "/git/refs":
@@ -91,14 +99,30 @@ func newBot(f *fakeGitHub) *github.Bot {
 	return bot
 }
 
-func TestPlatformHosts_ReadsTheChartsPlatformFile(t *testing.T) {
+func TestDir_ReadsEveryFileUnderTheDirectoryAndItsTreeHash(t *testing.T) {
 	t.Parallel()
-	got, err := newBot(&fakeGitHub{}).PlatformHosts(t.Context())
+	version, files, err := newBot(&fakeGitHub{}).Dir(t.Context(), "charts/rc-app-template")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff([]string{"argocd", "cheap"}, got); diff != "" {
+	want := map[string]string{"Chart.yaml": "name: rc-app-template\n", "templates/service.yaml": "kind: Service\n"}
+	got := map[string]string{}
+	for name, data := range files {
+		got[name] = string(data)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
 		t.Error(diff)
+	}
+	if version != "t1" {
+		t.Errorf("want the directory's tree hash t1, got %q", version)
+	}
+}
+
+func TestDirVersion_IsTheDirectorysTreeHash(t *testing.T) {
+	t.Parallel()
+	got, err := newBot(&fakeGitHub{}).DirVersion(t.Context(), "charts/rc-app-template")
+	if err != nil || got != "t1" {
+		t.Errorf("want t1, got %q, %v", got, err)
 	}
 }
 

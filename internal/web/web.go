@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IanEff/cheap/internal/appchart"
 	"github.com/IanEff/cheap/internal/apps"
 	"github.com/IanEff/cheap/internal/keep"
 	"github.com/IanEff/cheap/internal/kube"
@@ -49,13 +50,16 @@ type Cluster interface {
 type Server struct {
 	auth    Auth
 	cluster Cluster
-	bot     keep.Bot // nil: no Keep it
+	charts  appchart.Source // nil: no launching
+	bot     keep.Bot        // nil: no Keep it
 }
 
-// NewServer returns a server that logs people in with auth and reaches the
-// cluster as them through cluster. With bot nil, there's no Keep it.
-func NewServer(auth Auth, cluster Cluster, bot keep.Bot) *Server {
-	return &Server{auth: auth, cluster: cluster, bot: bot}
+// NewServer returns a server that logs people in with auth, reaches the
+// cluster as them through cluster, and renders apps with the chart from
+// charts. With charts nil nobody can launch; with bot nil, there's no Keep
+// it.
+func NewServer(auth Auth, cluster Cluster, charts appchart.Source, bot keep.Bot) *Server {
+	return &Server{auth: auth, cluster: cluster, charts: charts, bot: bot}
 }
 
 // Handler is every route, with cross-origin protection and cHeap's security

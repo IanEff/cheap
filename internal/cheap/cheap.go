@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/IanEff/cheap/internal/appchart"
 	"github.com/IanEff/cheap/internal/github"
 	"github.com/IanEff/cheap/internal/keep"
 	"github.com/IanEff/cheap/internal/kube"
@@ -39,6 +40,10 @@ type Config struct {
 	// GitHubRepo is heap-k8s, owner/name; GitHubAPI is GitHub's API.
 	GitHubRepo string
 	GitHubAPI  string
+	// ChartDir, if set, is a directory holding heap-k8s's
+	// charts/rc-app-template. Without it cHeap reads the chart from
+	// heap-k8s through the bot.
+	ChartDir string
 }
 
 // ConfigFromEnv reads cHeap's settings through getenv, which is [os.Getenv]
@@ -59,6 +64,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		GitHubToken:  getenv("CHEAP_GITHUB_TOKEN"),
 		GitHubRepo:   get("CHEAP_GITHUB_REPO", "recursecenter/heap-k8s"),
 		GitHubAPI:    get("CHEAP_GITHUB_API", "https://api.github.com"),
+		ChartDir:     getenv("CHEAP_CHART_DIR"),
 	}
 	raw := get("CHEAP_URL", "http://localhost:8090")
 	u, err := url.Parse(raw)
@@ -87,16 +93,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	// A nil keep.Bot, never a nil *github.Bot in one: no token, no Keep it.
+	// Nil interfaces, never a nil pointer in one: no token, no Keep it; no
+	// chart, no launching.
 	var bot keep.Bot
+	var charts appchart.Source
 	if cfg.GitHubToken != "" {
 		b := github.New(cfg.GitHubToken, cfg.GitHubRepo)
 		b.BaseURL = cfg.GitHubAPI
 		bot = b
+		charts = &appchart.FromRepo{Repo: b, Every: 5 * time.Minute}
+	}
+	if cfg.ChartDir != "" {
+		charts = appchart.FromDir(cfg.ChartDir)
 	}
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           web.NewServer(l, cluster, bot).Handler(),
+		Handler:           web.NewServer(l, cluster, charts, bot).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -105,9 +117,20 @@ func Run(ctx context.Context, cfg Config) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer, "keep", bot != nil, "repo", cfg.GitHubRepo)
+	slog.Info("cheap listening", "addr", cfg.Listen, "url", cfg.URL.String(), "issuer", cfg.Issuer, "keep", bot != nil, "repo", cfg.GitHubRepo, "chart", chartFrom(cfg))
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// chartFrom says where cHeap reads the chart, for the log.
+func chartFrom(cfg Config) string {
+	switch {
+	case cfg.ChartDir != "":
+		return cfg.ChartDir
+	case cfg.GitHubToken != "":
+		return cfg.GitHubRepo
+	}
+	return "none: no launching"
 }

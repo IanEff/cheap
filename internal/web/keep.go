@@ -21,7 +21,16 @@ func (s *Server) keep(w http.ResponseWriter, r *http.Request, p person) {
 	name := r.PathValue("name")
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	res, err := keep.Keep(ctx, p.kube, s.bot, p.user, name)
+	if s.charts == nil {
+		back(w, r, "err", "This cHeap has no chart to check apps with.")
+		return
+	}
+	chart, err := s.charts.Chart(ctx)
+	if err != nil {
+		back(w, r, "err", err.Error())
+		return
+	}
+	res, err := keep.Keep(ctx, p.kube, s.bot, chart, p.user, name)
 	switch {
 	case err != nil:
 		back(w, r, "err", err.Error())

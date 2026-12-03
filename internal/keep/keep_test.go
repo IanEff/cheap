@@ -6,10 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-
+	"github.com/IanEff/cheap/internal/appchart/appcharttest"
 	"github.com/IanEff/cheap/internal/apps"
 	"github.com/IanEff/cheap/internal/github"
 	"github.com/IanEff/cheap/internal/keep"
@@ -26,10 +23,6 @@ type fakeBot struct {
 	mergeErr  error
 }
 
-func (b *fakeBot) PlatformHosts(context.Context) ([]string, error) {
-	return []string{"argocd", "cheap"}, nil
-}
-
 func (b *fakeBot) Keep(_ context.Context, name string, appYAML []byte, _, _ string) (*github.PR, error) {
 	if b.committed == nil {
 		b.committed = map[string]string{}
@@ -38,32 +31,30 @@ func (b *fakeBot) Keep(_ context.Context, name string, appYAML []byte, _, _ stri
 	return &github.PR{Number: 7, URL: "https://github.com/rc/heap-k8s/pull/7", Merged: b.mergeErr == nil}, b.mergeErr
 }
 
-// sandboxWith is a client whose u-7776 holds one HeapApp.
-func sandboxWith(name, image, kept string) *kube.Client {
-	obj := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "heap.recurse.com/v1alpha1",
-		"kind":       "HeapApp",
-		"metadata":   map[string]any{"name": name, "namespace": "u-7776"},
-		"spec":       map[string]any{"image": image, "public": true},
-	}}
-	if kept != "" {
-		obj.SetAnnotations(map[string]string{"heap.recurse.com/kept": kept})
+// sandboxWith is a client whose u-7776 holds the app req, launched by Ian.
+func sandboxWith(t *testing.T, req apps.Request) *kube.Client {
+	t.Helper()
+	c := kubefake.New(apps.Resources, nil)
+	if err := apps.Launch(t.Context(), c, appcharttest.Chart(), "u-7776", ian, req); err != nil {
+		t.Fatal(err)
 	}
-	return kubefake.New(map[schema.GroupVersionResource]string{apps.Resource: "HeapAppList"}, []runtime.Object{obj})
+	return c
 }
+
+var hello = apps.Request{Name: "hello", Image: "docker.io/x/hello:1", Public: true}
 
 func TestKeep_CommitsTheAppAndMarksItKept(t *testing.T) {
 	t.Parallel()
-	c, bot := sandboxWith("hello", "docker.io/x/hello:1", ""), &fakeBot{}
-	res, err := keep.Keep(t.Context(), c, bot, ian, "hello")
+	c, bot := sandboxWith(t, hello), &fakeBot{}
+	res, err := keep.Keep(t.Context(), c, bot, appcharttest.Chart(), ian, "hello")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.PR != "https://github.com/rc/heap-k8s/pull/7" || res.AlreadyKept {
 		t.Errorf("want the new PR, got %+v", res)
 	}
-	if !strings.Contains(bot.committed["hello"], `- "rc:7776"`) {
-		t.Errorf("want app.yaml owned by rc:7776, got:\n%s", bot.committed["hello"])
+	if want := string(apps.AppYAML(ian, "u-7776", hello)); bot.committed["hello"] != want {
+		t.Errorf("want the sandbox's own app.yaml committed, got:\n%s", bot.committed["hello"])
 	}
 	a, err := apps.Get(t.Context(), c, "u-7776", "hello")
 	if err != nil {
@@ -74,13 +65,16 @@ func TestKeep_CommitsTheAppAndMarksItKept(t *testing.T) {
 	}
 }
 
-func TestKeep_RefusesAnAppTheChartWouldRefuseWithoutCommittingAnything(t *testing.T) {
+func TestKeep_RefusesAnAppTheChartWouldRefuseInHeapK8sWithoutCommittingAnything(t *testing.T) {
 	t.Parallel()
 	bot := &fakeBot{}
-	_, err := keep.Keep(t.Context(), sandboxWith("hello", "docker.io/x/hello:latest", ""), bot, ian, "hello")
+	// Fine in the sandbox at cheap-u-7776, but as apps/cheap it would take
+	// the platform's cheap.k8s.cluster.recurse.com.
+	c := sandboxWith(t, apps.Request{Name: "cheap", Image: "docker.io/x/cheap:1", Public: true})
+	_, err := keep.Keep(t.Context(), c, bot, appcharttest.Chart(), ian, "cheap")
 	var refusal keep.Refusal
-	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), ":latest") {
-		t.Errorf("want a refusal about :latest, got %v", err)
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), "belongs to the platform") {
+		t.Errorf("want the chart's refusal, got %v", err)
 	}
 	if len(bot.committed) != 0 {
 		t.Errorf("want nothing committed, got %v", bot.committed)
@@ -90,7 +84,11 @@ func TestKeep_RefusesAnAppTheChartWouldRefuseWithoutCommittingAnything(t *testin
 func TestKeep_ReturnsTheEarlierPRForAnAppAlreadyKept(t *testing.T) {
 	t.Parallel()
 	bot := &fakeBot{}
-	res, err := keep.Keep(t.Context(), sandboxWith("hello", "docker.io/x/hello:1", "https://example/pr/1"), bot, ian, "hello")
+	c := sandboxWith(t, hello)
+	if err := apps.MarkKept(t.Context(), c, "u-7776", "hello", "https://example/pr/1"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := keep.Keep(t.Context(), c, bot, appcharttest.Chart(), ian, "hello")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +100,7 @@ func TestKeep_ReturnsTheEarlierPRForAnAppAlreadyKept(t *testing.T) {
 func TestKeep_NamesTheOpenPRWhenTheMergeFails(t *testing.T) {
 	t.Parallel()
 	bot := &fakeBot{mergeErr: errors.New("not mergeable")}
-	res, err := keep.Keep(t.Context(), sandboxWith("hello", "docker.io/x/hello:1", ""), bot, ian, "hello")
+	res, err := keep.Keep(t.Context(), sandboxWith(t, hello), bot, appcharttest.Chart(), ian, "hello")
 	if err == nil || !strings.Contains(err.Error(), "Anyone with write access") {
 		t.Errorf("want a refusal saying who can merge it, got %v", err)
 	}
