@@ -4,7 +4,7 @@
 //
 // cHeap keeps an app's app.yaml in a ConfigMap, cheap-<name>. It renders the
 // file with heap-k8s's own chart (internal/appchart) and creates, as the
-// person, only the objects that run it: Deployments, Services, Ingresses and
+// person, only the objects that run it: Deployments, Services, HTTPRoutes and
 // volume claims. The HeapSandbox already has the rest of what the chart
 // makes (quota, default limits, network policy, owners). Each object it
 // creates is owned by the ConfigMap, so deleting that deletes the app.
@@ -55,7 +55,7 @@ var (
 	pods       = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 
 	deployments = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	ingresses   = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
+	httproutes  = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 )
 
 // workloads are the kinds of the chart's objects cHeap creates in a
@@ -63,7 +63,7 @@ var (
 var workloads = map[string]schema.GroupVersionResource{
 	"Deployment":            deployments,
 	"Service":               {Version: "v1", Resource: "services"},
-	"Ingress":               ingresses,
+	"HTTPRoute":             httproutes,
 	"PersistentVolumeClaim": {Version: "v1", Resource: "persistentvolumeclaims"},
 }
 
@@ -73,7 +73,7 @@ var Resources = map[schema.GroupVersionResource]string{
 	configMaps:                         "ConfigMapList",
 	pods:                               "PodList",
 	deployments:                        "DeploymentList",
-	ingresses:                          "IngressList",
+	httproutes:                         "HTTPRouteList",
 	workloads["Service"]:               "ServiceList",
 	workloads["PersistentVolumeClaim"]: "PersistentVolumeClaimList",
 }
@@ -237,7 +237,7 @@ func List(ctx context.Context, c *kube.Client, ns string) ([]App, error) {
 	if err != nil {
 		return nil, err
 	}
-	ings, err := list(ingresses, appLabel)
+	routes, err := list(httproutes, appLabel)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func List(ctx context.Context, c *kube.Client, ns string) ([]App, error) {
 	}
 	out := make([]App, 0, len(cms))
 	for i := range cms {
-		out = append(out, status(&cms[i], deps, ings, podList))
+		out = append(out, status(&cms[i], deps, routes, podList))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
 	return out, nil
@@ -278,8 +278,8 @@ func Spec(ctx context.Context, c *kube.Client, ns, name string) ([]byte, error) 
 }
 
 // status puts together what the page shows about the app in cm, from the
-// sandbox's Deployments, Ingresses and pods.
-func status(cm *unstructured.Unstructured, deps, ings, pods []unstructured.Unstructured) App {
+// sandbox's Deployments, HTTPRoutes and pods.
+func status(cm *unstructured.Unstructured, deps, routes, pods []unstructured.Unstructured) App {
 	name := cm.GetLabels()[appLabel]
 	a := App{Name: name, Created: cm.GetCreationTimestamp().Time, Kept: cm.GetAnnotations()[keptAnnotation]}
 	text, _, _ := unstructured.NestedString(cm.Object, "data", specKey)
@@ -299,15 +299,13 @@ func status(cm *unstructured.Unstructured, deps, ings, pods []unstructured.Unstr
 			a.Public = true
 		}
 	}
-	for i := range ings {
-		if ings[i].GetLabels()[appLabel] != name || !a.Public {
+	for i := range routes {
+		if routes[i].GetLabels()[appLabel] != name || !a.Public {
 			continue
 		}
-		rules, _, _ := unstructured.NestedSlice(ings[i].Object, "spec", "rules")
-		if len(rules) > 0 {
-			if host, ok := rules[0].(map[string]any)["host"].(string); ok {
-				a.URL = "https://" + host
-			}
+		hosts, _, _ := unstructured.NestedStringSlice(routes[i].Object, "spec", "hostnames")
+		if len(hosts) > 0 {
+			a.URL = "https://" + hosts[0]
 		}
 	}
 	a.Ready, a.Message = ready(name, containers, deps, pods)

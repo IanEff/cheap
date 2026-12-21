@@ -35,7 +35,7 @@ func kinds(t *testing.T, c *appchart.Chart, appYAML, release string) map[string]
 func TestRender_MakesEveryObjectTheChartDoes(t *testing.T) {
 	t.Parallel()
 	got := kinds(t, appcharttest.Chart(), hello, "hello-u-7776")
-	for _, kind := range []string{"Deployment", "Service", "Ingress", "ResourceQuota"} {
+	for _, kind := range []string{"Deployment", "Service", "HTTPRoute", "ResourceQuota"} {
 		if _, ok := got[kind]; !ok {
 			t.Errorf("want a %s, got %v", kind, got)
 		}
@@ -123,7 +123,7 @@ func TestFromDir_RendersHeapK8sOwnChart(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := kinds(t, c, hello, "hello-u-7776")
-	if got["Deployment"] != "hello" || got["Ingress"] != "hello" || got["Service"] != "hello" {
-		t.Errorf("want Deployment, Service and Ingress hello, got %v", got)
+	if got["Deployment"] != "hello" || got["HTTPRoute"] != "hello" || got["Service"] != "hello" {
+		t.Errorf("want Deployment, Service and HTTPRoute hello, got %v", got)
 	}
 }
