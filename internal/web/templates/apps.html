@@ -52,7 +52,7 @@
     <h2>What an app is</h2>
     <p>Each app is an <code>app.yaml</code>, the same file heap-k8s's <code>apps/&lt;name&gt;/</code> holds, rendered by heap-k8s's own chart, <code>charts/rc-app-template</code>. cHeap keeps it in the ConfigMap <code>cheap-&lt;name&gt;</code>; deleting that deletes the app.</p>
     <pre>kubectl get configmaps -n {{$.Sandbox}} -l app.kubernetes.io/managed-by=cheap
-kubectl get deployments,services,ingresses -n {{$.Sandbox}} -l heap.recurse.com/app</pre>
+kubectl get deployments,services,httproutes -n {{$.Sandbox}} -l heap.recurse.com/app</pre>
     <p class="hint">Keep it commits the same <code>app.yaml</code> to heap-k8s as <code>apps/&lt;name&gt;/app.yaml</code>, where Argo CD runs it for good at <code>https://&lt;name&gt;.k8s.cluster.recurse.com</code>. The sandbox copy keeps running until you delete it.</p>
   </section>
 {{end}}

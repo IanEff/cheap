@@ -1,7 +1,7 @@
 // Package appcharttest is a stand-in for heap-k8s's charts/rc-app-template,
 // for tests. heap-k8s is private and cHeap is public, so this is written for
 // cHeap's tests, not copied: it has the real chart's shape (one Deployment
-// and Service per container, an Ingress at <release>.k8s.cluster.recurse.com
+// and Service per container, an HTTPRoute at <release>.k8s.cluster.recurse.com
 // for rc_public_url, a quota for the namespace, a schema that requires
 // owners and a pinned image) and nothing else.
 package appcharttest
@@ -67,19 +67,24 @@ spec:
 {{- end }}
 {{- end }}
 `,
-	"templates/ingress.yaml": `{{- range $name, $c := .Values.containers }}
+	"templates/httproute.yaml": `{{- range $name, $c := .Values.containers }}
 {{- if eq ($c.access | default "") "rc_public_url" }}
 {{- if has $.Release.Name (list "argocd" "cheap") }}
 {{- fail (printf "%s.k8s.cluster.recurse.com belongs to the platform" $.Release.Name) }}
 {{- end }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
   name: {{ $name }}
 spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: gateway, name: heap, sectionName: https}
+  hostnames:
+    - {{ $.Release.Name }}.k8s.cluster.recurse.com
   rules:
-    - host: {{ $.Release.Name }}.k8s.cluster.recurse.com
+    - backendRefs:
+        - {name: {{ $name }}, port: {{ $c.ports.http }}}
 {{- end }}
 {{- end }}
 `,

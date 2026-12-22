@@ -13,8 +13,8 @@ An earlier version impersonated each user instead. Kubernetes can't limit a Serv
 | Page action | What cHeap asks Kubernetes for, with your token |
 |---|---|
 | Make my sandbox | Create HeapSandbox `u-<your RC id>` |
-| Launch | Create ConfigMap `cheap-<name>` holding the app's `app.yaml`, then the Deployment, Service and Ingress heap-k8s's chart renders from it |
-| The app list | List those ConfigMaps and the app's Deployments, Ingresses and pods, every three seconds |
+| Launch | Create ConfigMap `cheap-<name>` holding the app's `app.yaml`, then the Deployment, Service and HTTPRoute heap-k8s's chart renders from it |
+| The app list | List those ConfigMaps and the app's Deployments, HTTPRoutes and pods, every three seconds |
 | Logs | The last 200 lines of the app's newest pod |
 | app.yaml | Read the ConfigMap |
 | Delete | Delete the ConfigMap; the garbage collector removes what it owns |
@@ -23,7 +23,7 @@ An earlier version impersonated each user instead. Kubernetes can't limit a Serv
 | Connect | Read `DATABASE_URL` from the database's Secret, `<name>-creds`, shown only when you ask |
 | Protect, Unprotect, Delete | Patch or delete the `Database`. Deleting a protected one leaves its data in Postgres |
 
-An app is an `app.yaml`, the same file heap-k8s's `apps/<name>/` holds. cHeap renders it with heap-k8s's own `charts/rc-app-template`, so the chart's schema and checks decide what a sandbox app may be, exactly as they do for a kept one: a pinned image with its registry, never `:latest`, and none of the platform's hosts. Of what the chart renders, cHeap creates only Deployments, Services, Ingresses and volume claims. The rest (quota, default limits, network policy, owners) the HeapSandbox already has. The app is at `https://<name>-u-<your RC id>.k8s.cluster.recurse.com`, or at the host you gave it.
+An app is an `app.yaml`, the same file heap-k8s's `apps/<name>/` holds. cHeap renders it with heap-k8s's own `charts/rc-app-template`, so the chart's schema and checks decide what a sandbox app may be, exactly as they do for a kept one: a pinned image with its registry, never `:latest`, and none of the platform's hosts. Of what the chart renders, cHeap creates only Deployments, Services, HTTPRoutes and volume claims. The rest (quota, default limits, network policy, owners) the HeapSandbox already has. The app is at `https://<name>-u-<your RC id>.k8s.cluster.recurse.com`, or at the host you gave it.
 
 heap-k8s is private and cHeap is public, so cHeap never carries a copy of the chart. On Heap it reads `charts/rc-app-template` from heap-k8s through the merge bot's token, checks every five minutes whether it has changed, and keeps the last copy if GitHub is unreachable. Locally, `CHEAP_CHART_DIR` points it at a checkout instead.
 

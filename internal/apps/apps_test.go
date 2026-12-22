@@ -23,6 +23,7 @@ var (
 	hello = apps.Request{Name: "hello", Image: "docker.io/nginxinc/nginx-unprivileged:1.27-alpine", Public: true}
 
 	deployments = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	httproutes  = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 	quotas      = schema.GroupVersionResource{Version: "v1", Resource: "resourcequotas"}
 )
 
@@ -73,6 +74,18 @@ func TestLaunch_CreatesTheChartsWorkloadsOwnedByTheAppsConfigMap(t *testing.T) {
 	}
 	if refs := d.GetOwnerReferences(); len(refs) != 1 || refs[0].Name != "cheap-hello" {
 		t.Errorf("want the Deployment owned by cheap-hello, got %v", refs)
+	}
+}
+
+func TestLaunch_PublishesAPublicAppWithAnHTTPRouteOwnedByItsConfigMap(t *testing.T) {
+	t.Parallel()
+	c := launched(t)
+	r, err := c.Dynamic.Resource(httproutes).Namespace("u-7776").Get(t.Context(), "hello", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs := r.GetOwnerReferences(); len(refs) != 1 || refs[0].Name != "cheap-hello" {
+		t.Errorf("want the HTTPRoute owned by cheap-hello, got %v", refs)
 	}
 }
 
